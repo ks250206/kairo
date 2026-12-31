@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kairo（回路）｜SPICE で遅延・電力・利得を測る</title>
+<meta name="description" content="純 Shiki の電子回路シミュレーションライブラリ kairo。RC 回路の波形から遅延を測り、.measure、.param、従属源、Gear 法の使い方を学びます。">
+<link rel="stylesheet" href="style.css">
+<script defer src="analysis.js"></script>
+</head>
+<body>
+<header><nav>
+<a class="logo" href="./"><svg width="36" height="32" viewBox="0 0 36 32" aria-hidden="true"><path d="M0 17H7L12 5L19 27L25 11L29 17H36" stroke="currentColor" stroke-width="3" fill="none"/></svg>kairo</a>
+<a href="#measure">測定</a><a href="#params">回路</a><a href="#solver">解法</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
+</nav></header>
+<main id="top">
+<div class="intro"><small>MEASUREMENTS　 /　 KAIRO v0.5.0</small>
+<h1>SPICE で遅延・電力・利得を測る</h1>
+<p>入力が 0.5 V に達してから、出力が同じ電圧になるまで何秒かかるでしょうか。<br>1 kΩ と 1 µF の RC フィルタで、測定のしきい値を変えてみましょう。</p></div>
+<section class="scope" aria-label="RC フィルタの遅延測定">
+<div class="heading"><h2>入力と出力の立ち上がり</h2><button id="reset">0.50 V に戻す</button></div>
+<div id="keys"><span>入力 (V)</span><span>出力 (V)</span>時間 (ms)</div>
+<svg id="chart" class="delay-chart" viewBox="0 0 760 288" role="img" aria-label="横軸は時間 0〜5 ms、縦軸は電圧 0〜1 V。入力と出力がしきい値に達する時刻の間を網掛けで表示"></svg>
+<label for="threshold">しきい値 <output id="reading" for="threshold">0.50 V</output></label>
+<input id="threshold" type="range" min="10" max="90" value="50" step="1" disabled>
+<div class="metrics" id="measurements" aria-live="polite"><div>入力の通過時刻<strong>105.00 µs</strong></div><div>出力の通過時刻<strong>798.15 µs</strong></div><div>遅延時間<strong>693.15 µs</strong></div></div>
+</section>
+<p class="note">入力は 100 µs から 10 µs かけて 0 V から 1 V に上がります。グラフは kairo の出力 1,001 点を直線で結んだものです。<a href="gear.csv" download>グラフの CSV を保存</a></p>
+<article>
+<section id="measure"><small>01　 /　 MEASURE</small><h2>しきい値から測定文を作る</h2>
+<p>次の 2 行は上のスライダーと連動します。TRIG は計測の開始、TARG は終了です。RISE=1 は最初の立ち上がりを指し、行頭の + は直前の行の続きです。</p>
+<pre><code id="command">.meas tran delay trig v(in) val=0.50 rise=1
++ targ v(out) val=0.50 rise=1</code></pre>
+<p>リポジトリのルートで次のコマンドを実行します。<a href="spice.html#run">CLI の準備</a>には Shiki 0.14.3 と POSIX シェルを使います。別のしきい値を試すには、gear.cir の delay の行を上の 2 行で置き換えてください。</p>
+<pre><code>./kairo circuits/gear.cir
+./kairo --wave circuits/gear.cir &gt; wave.csv</code></pre>
+<h3>測定値の読み方</h3>
+<p>1 つ目のコマンドは測定結果を SI 単位で返します。0.50 V での遅延は約 693.15 µs。理想的なステップ入力なら遅延は R × C × ln(2) ≈ 693.147 µs です。2 つ目のコマンドは全節点の電圧と枝電流の波形を保存します。</p>
+<pre><code>measurement,value
+delay,0.0006931524174042098
+peak,0.9925161587571566
+avg_power,0.00019825331989364617</code></pre>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/gear.cir">gear.cir</a> は次の内容です。電圧源の電流は正端子に流れ込む向きが正なので、負号を付けた −V × I が電源から回路に供給する電力です。0〜5 ms の平均は約 198.25 µW です。</p>
+<pre><code>* Buffered low-pass step response
+.include "lib/Stage.inc"
+Vin in 0 PULSE(0 1 100u 10u 10u 8m 10m)
+X1 in out filter scale=1
+.options method=gear
+.tran 5u 5m
+.meas tran delay trig v(in) val=0.5 rise=1 targ v(out) val=0.5 rise=1
+.meas tran peak max v(out)
+.meas tran avg_power avg par('-v(in)*i(vin)') from=0 to=5m
+.end</code></pre>
+<h3>測定の種類</h3>
+<p>書式は <code>.measure 解析名 結果名 測定内容</code> です。.meas と短縮できます。解析は 1 回路につき 1 つで、測定文は複数書けます。</p>
+<dl>
+<dt>MIN / MAX / PP / AVG / RMS / INTEG</dt><dd>最小値、最大値、最大と最小の差、平均、実効値、積分を求めます。信号の後ろに FROM と TO で区間を指定できます。</dd>
+<dt>FIND v(out) AT=1m</dt><dd>過渡解析なら 1 ms 時点の電圧を求めます。交流解析では AT に周波数を指定します。</dd>
+<dt>WHEN v(out)=0.5 RISE=1</dt><dd>しきい値を横切る位置を求めます。FALL は下降、CROSS は両方向です。TD で数え始める位置も指定できます。</dd>
+<dt>TRIG … TARG …</dt><dd>終了位置から開始位置を引きます。交差の方向と回数をそれぞれ指定できます。</dd>
+</dl>
+<p>測定には <code>--wave</code> と同じ出力点を使います。交差位置や区間の端は線形補間します。出力点の間で完結するパルスを見落とさないよう、出力間隔は測りたい時間より十分短くしてください。交差が見つからないときは測定エラーになります。</p>
+<h3>交流利得と遮断周波数</h3>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/measure.cir">measure.cir</a> では入力を AC 1 に設定します。入力振幅が 1 V なので、出力の dB 値がそのまま利得になります。</p>
+<pre><code>* Gain and cutoff at -3.0103 dB
+.param r=1k f=1k
+Vin in 0 AC 1
+R1 in out {r}
+C1 out 0 {1/(2*3.141592653589793*f*r)}
+.ac dec 40 10 100k
+.save all
+.meas ac gain_db find vdb(out) at=1k
+.meas ac cutoff when vm(out)=0.7071067811865476 fall=1
+.meas ac phase find vp(out) at=1k
+.end</code></pre>
+<p><code>./kairo circuits/measure.cir</code> で利得 −3.0103 dB、遮断周波数 1 kHz、位相 −0.7854 rad が得られます。vm は振幅、vdb はその常用対数の 20 倍、vp は位相（ラジアン）、vr と vi は実部と虚部です。波形 CSV の位相列は度で出力します。</p>
+</section>
+<section id="params"><small>02　 /　 CIRCUIT</small><h2>フィルタを別の回路で再利用する</h2>
+<p>gear.cir が読み込む <a href="https://github.com/ks250206/kairo/blob/main/circuits/lib/Stage.inc">lib/Stage.inc</a> は、さらに同じディレクトリの values.inc を読み込みます。値は使う前に定義します。</p>
+<pre><code>* lib/values.inc
+.param base_r=1k tau=1m
+
+* lib/Stage.inc
+* Buffered RC stage
+.include values.inc
+.subckt filter input output params: scale=1
+R1 input tap {base_r * scale}
+C1 tap 0 {tau / base_r}
+Ebuf output 0 tap 0 1
+.ends</code></pre>
+<p>上の例では <code>{tau / base_r}</code> が 1 µF になります。gear.cir の X1 で <code>scale=2</code> にすると抵抗だけが 2 kΩ になり、時定数が 2 ms に延びます。Ebuf は入力に負荷をかけず、tap の電圧を出力する利得 1 の電圧源です。</p>
+<p>.include と .inc には、その行を書いたファイルからの相対パスを指定します。ファイル名は大文字・小文字を区別し、空白を含む場合は引用符で囲みます。読み込める範囲は最初のファイルのディレクトリ以下です。標準入力なら作業ディレクトリ以下です。入れ子は 24 段までで、再帰はできません。</p>
+<h3>4 種類の従属源と B 電源</h3>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/controlled.cir">controlled.cir</a> では入力を −2 V から 2 V まで掃引します。E と G は入力電圧を、F と H は 0 V 電源 Vprobe に流れる電流を参照します。</p>
+<pre><code>* Four controlled sources and a saturating amplifier
+.param gain=3 rail=2
+V1 in 0 0
+Rs in sense 1k
+Vprobe sense 0 0
+E1 a 0 in 0 {gain}
+G1 b 0 in 0 1m
+Rb b 0 1k
+F1 c 0 Vprobe 2
+Rc c 0 1k
+H1 d 0 Vprobe 1k
+Bclip out 0 V={rail*tanh(gain*V(in)/rail)}
+Bload load 0 I={1m*V(out)}
+Rl load 0 1k
+.dc V1 -2 2 0.05
+.end</code></pre>
+<p>入力が 1 V のとき、E の出力は 3 V、G は 1 mA、F は 2 mA、H は 1 V です。G と F の電流は節点から接地に流れるため、b と c の電圧はそれぞれ −1 V と −2 V になります。</p>
+<p>Bclip は tanh で出力を ±2 V に近づけ、Bload は出力電圧に比例する電流を作ります。B 電源では <code>V(a,b)</code>、<code>I(Vprobe)</code>、<code>time</code>（秒）も参照できます。直流・過渡では式を微分して反復計算し、交流では動作点での傾きを使います。</p>
+</section>
+<section id="solver"><small>03　 /　 SOLVER</small><h2>解法と精度を確認する</h2>
+<h3>可変刻みの 2 次 Gear 法</h3>
+<p>過渡解析で <code>.options method=gear</code> を指定すると、コンデンサ電圧、コイル電流、半導体の蓄積電荷に過去 2 点を使う BDF2 を適用します。初回やパルスの折れ点直後は後退オイラー法で始めます。指定を省略した場合は全区間で後退オイラー法です。</p>
+<p>局所誤差に応じて内部刻みを調整します。反復が失敗したときは刻みを 1/4 に縮めて最大 10 回再試行します。内部精度は <code>--rtol</code>、CSV の間隔は <code>.tran</code> の最初の値で指定します。</p>
+<h3>直流動作点が収束しないとき</h3>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/continuation.cir">continuation.cir</a> の負荷は電流が電圧の 2 乗に比例し、初期値 0 V で傾きが 0 になります。直接の反復に失敗すると、各節点に一時的な接地コンダクタンスを加え、独立源を定格の 0% から 5% ずつ増やします。その後コンダクタンスを段階的にゼロまで下げ、元の回路で解が得られることを確認します。この例では 1 V に収束します。</p>
+<h3>疎行列 LU 分解</h3>
+<p>非接地節点数と部品数と BJT 数の和が直流・過渡の未知数です。交流では実部と虚部でその 2 倍になります。実数の未知数が 64 個未満なら密行列、64 個以上なら非ゼロ要素を集めて Shiki 標準の std.sparse.solve で解きます。テストでは直列抵抗 500 本の中点電圧を直流と交流の両方で確認しています。</p>
+<h3>ngspice との比較</h3>
+<p>冒頭の回路の遅延は kairo で 693.1524 µs、ngspice 44.2 で 693.1486 µs でした。約 3.8 ns という差はこの条件での比較値です。出力間隔や回路を変えると差も変わります。Python 3 と ngspice があれば次のコマンドで再現できます。</p>
+<pre><code>python3 tests/compare_analysis.py</code></pre>
+</section></article></main>
+<footer><a href="spice.html">← SPICE と CLI</a><a href="https://github.com/ks250206/kairo/tree/main/circuits">回路ファイル一覧 ↗</a></footer>
+</body></html>

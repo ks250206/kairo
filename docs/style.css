@@ -88,6 +88,8 @@ article section{padding:30px 0}
 td,dt{overflow-wrap:anywhere}
 @media(max-width:540px){
 #chart{font-size:20px}
+#chart.delay-chart{font-size:29px}
+.delay-chart polyline{stroke-width:4}
 #keys{font-size:12px;gap:12px}
 .scope .heading{flex-wrap:wrap}
 .scope strong{font-size:13px}

@@ -15,7 +15,7 @@
 </nav></header>
 <main id="top">
 
-<div class="intro"><small>DEVICE MODELS　 /　 KAIRO v0.4.0</small>
+<div class="intro"><small>DEVICE MODELS　 /　 KAIRO v0.5.0</small>
 <h1>トランジスタとサブ回路</h1>
 <p>NMOS と PMOS を 1 個ずつ使ってインバータを作り、2 段つないでみましょう。<br>入力を 0 V から 3.3 V まで上げると、1 段目の電圧は下がり、2 段目は上がります。</p></div>
 <section class="scope" aria-label="CMOS バッファの直流伝達特性">
@@ -92,7 +92,7 @@ Rs tap out 1
 .end</code></pre>
 <pre><code>./kairo circuits/dividers.cir</code></pre>
 <p><code>V(half)</code> は 3 V、<code>V(third)</code> は 2 V です。内部節点 tap は <code>x1.tap</code> と <code>x2.tap</code> に分かれます。内部のモデル名も呼び出しごとに分かれ、同名のグローバルモデルがある場合は内部の定義が優先されます。</p>
-<p>定義はファイルのトップレベルに置きます。定義より前からの呼び出し、定義内の X 呼び出し、既定値の上書き、<code>{名前}</code> による単一の値の受け渡しに対応します。式の評価、再帰、.include には対応していません。呼び出しは最大 24 階層、展開時の文と呼び出しは合計 4096 件までです。</p>
+<p>定義はファイルのトップレベルに置きます。定義より前からの呼び出し、定義内の X 呼び出し、既定値の上書き、<code>{名前}</code> による値の受け渡しに対応します。<a href="analysis.html#params">パラメータ式と .include</a> も使えます。再帰呼び出しはできません。呼び出しは最大 24 階層、展開時の文と呼び出しは合計 4096 件までです。</p>
 </section>
 <section><small>04　 /　 SHIKI</small><h2>Shiki で直接組み立てる</h2>
 <pre><code>import kairo as k
