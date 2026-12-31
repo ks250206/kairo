@@ -15,7 +15,7 @@ assert hashlib.sha256(archive.read_bytes()).hexdigest() == Path(str(archive)+".s
 with tempfile.TemporaryDirectory(prefix="kairo test ") as tmp:
     shutil.unpack_archive(archive, tmp)
     root, = Path(tmp).iterdir()
-    exe = root / ("kairo.cmd" if sys.platform == "win32" else "kairo")
+    exe = root / ("kairo.exe" if sys.platform == "win32" else "kairo")
 
     def run(*args, data=None):
         return subprocess.check_output([exe, *args], input=data, text=True, cwd=root, timeout=90)

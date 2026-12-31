@@ -1,5 +1,6 @@
 """Build the Windows native solver with the same driver as the POSIX package."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,9 +23,11 @@ with tempfile.TemporaryDirectory(dir=target) as tmp:
     shutil.copy(root / "cli/native.shiki", work / "src/main.shiki")
     subprocess.run(["shiki", "build", work, "--target", "native", "--release",
                     "-o", out / "bin/kairo-core.exe"], check=True)
-    for src in ["README.md", "LICENSE", "cli/kairo.ps1"]:
+    for src in ["README.md", "LICENSE"]:
         shutil.copy(root / src, out)
-    (out / "kairo.cmd").write_text('@echo off\npowershell.exe -NoProfile -File "%~dp0kairo.ps1" %*\n')
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", "/reference:System.Web.Extensions.dll",
+                    f"/out:{out / 'kairo.exe'}", root / "cli/Launcher.cs"], check=True)
     shutil.copytree(root / "circuits", out / "circuits")
     licenses = out / "licenses/shiki"
     licenses.mkdir(parents=True)
