@@ -35,7 +35,7 @@ pub fn charge_at(e: Link, v: F64) -> (F64, F64) {
   (q, c)
 }
 
-pub fn stamp(e: Link, volts: F64, prev: Array[F64], dt: F64, omega: F64) -> Result[Stamp, String] {
+pub fn stamp(e: Link, volts: F64, prev: Array[F64], dt: F64, omega: F64, earlier: Array[F64], weight: F64) -> Result[Stamp, String] {
   let v = e.sign * volts
   let mut g = 0.0
   let mut current = 0.0
@@ -49,7 +49,12 @@ pub fn stamp(e: Link, volts: F64, prev: Array[F64], dt: F64, omega: F64) -> Resu
     let (q, c) = charge_at(e, v)
     if dt > 0.0 {
       let (old, _) = charge_at(e, e.sign * (prev[e.a] - prev[e.b]))
-      current += (q - old) / dt
+      let mut history = old
+      if weight != 0.0 {
+        let (older, _) = charge_at(e, e.sign * (earlier[e.a] - earlier[e.b]))
+        history += weight * (old - older)
+      }
+      current += (q - history) / dt
       g += c / dt
     } else { imag = omega * c }
   }

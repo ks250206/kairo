@@ -1,6 +1,6 @@
-# kairo（回路） v0.4.0
+# kairo（回路） v0.5.0
 
-Shiki で小規模な電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立電圧源・電流源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
+Shiki で電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立源、従属源、式で定義する電源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
 
 [日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
 
@@ -33,6 +33,9 @@ Shiki 0.14.3 と POSIX シェルがあれば、リポジトリのルートから
 ./kairo circuits/filter.cir > filter.csv
 ./kairo --rtol 1e-5 circuits/rectifier.cir > rectifier.csv
 cat circuits/rectifier.cir | ./kairo - > result.csv
+./kairo circuits/gear.cir
+./kairo --wave circuits/gear.cir > wave.csv
+./kairo circuits/measure.cir
 ```
 
 ### 平滑コンデンサ付き半波整流回路
@@ -64,7 +67,26 @@ RL out 0 1k
 
 - 1 ファイルに解析は 1 つ。先頭行も回路として読みます。自由形式のタイトル行を読み飛ばす場合は `./kairo --title file.cir` を使ってください。コメント行 `*`、行末の `;` と `$`、継続行 `+`、`.title`、`.end` に対応します。
 - 部品・節点・モデル名の大文字小文字は区別しません。接地は 0 または GND。倍率は T、G、MEG、K、M、U、N、P、F。**M はミリ、MEG はメガ**です。単位文字列を付けずに 1k、10u のように記述します。
-- SPICE のサブセットです。従属源、外部ファイルの読み込み、パラメータ式、制御ブロック、.print、.plot は未対応です。
+- SPICE のサブセットです。制御ブロック、.lib のセクション選択、.print、.plot は未対応です。
+
+### 外部回路・式・従属源・自動測定
+
+[遅延を測る日本語ガイド](https://ks250206.github.io/kairo/analysis.html) · [回路例](circuits/gear.cir) · [フィルタ定義](circuits/lib/Stage.inc)
+
+- `.include "lib/Stage.inc"` または `.inc` は、記述したファイルを基準に相対パスで読み込みます。CLI では入力ファイルのディレクトリ以下に限定します。標準入力の場合は作業ディレクトリが基準です。再帰は禁止、入れ子は 24 段までです。
+- `.param r=1k tau=1m` のように使用前に定義し、`C1 out 0 {tau / r}` のように参照します。サブ回路の既定値、呼び出しごとの上書き、内部のローカル変数にも式を使えます。四則演算、べき乗（^、**）、pi、abs、sqrt、ln、log、log10、sin、cos、tanh、exp、min、max、pow を使えます。
+- [従属源の例](circuits/controlled.cir) では E（電圧制御電圧源）、G（電圧制御電流源）、F（電流制御電流源）、H（電流制御電圧源）を比較できます。F と H の制御電流には直列に挿入した 0 V 電源を使えます。
+- B 電源は `B1 out 0 V={2*tanh(V(in))}` または `B2 out 0 I={1m*V(a,b)}` の形式です。電圧、電圧源の電流 I(V1)、時刻 time（秒）を参照できます。直流と過渡では式の導関数を Newton 法に使い、交流では動作点で線形化します。
+- `.measure`（短縮形 `.meas`）指定時は `measurement,value` 形式の CSV を出力します。波形が必要な場合は `--wave` を付けます。測定値は出力点から計算し、交差時刻や区間境界は線形補間します。短いパルスを測るときは出力間隔も小さくしてください。
+
+```spice
+* circuits/gear.cir の過渡解析で使う測定例
+.meas tran delay trig v(in) val=0.5 rise=1 targ v(out) val=0.5 rise=1
+.meas tran peak max v(out)
+.meas tran avg_power avg par('-v(in)*i(vin)') from=0 to=5m
+```
+
+この例の遅延は約 693.15 µs、電源の平均供給電力は約 198.25 µW です。[交流解析の例](circuits/measure.cir) は入力振幅 1 V で `.meas ac gain_db find vdb(out) at=1k` を使い、約 −3.0103 dB を得ます。測定用の vp はラジアン、波形 CSV の位相は度です。
 
 ### トランジスタとサブ回路
 
@@ -138,14 +160,23 @@ fn main() -> Result[Unit, String] effects { Console } {
 - `ac(parts, hz)` は線形回路で電源値を実数フェーザとして、電圧と電流の実部 `re` と虚部 `im` を返します。
 - 非線形素子を含む交流解析には `small_signal(parts, bias, imaginary, hz)` を使います。bias は直流動作点、parts の電源値は交流の実部、imaginary は部品順の虚部です。
 - `step(parts, previous, seconds)` は後退オイラー法で 1 ステップ進めます。初期状態には `zero(parts)` または切り替え前の `dc` の結果を使えます。配線と部品の順番を保ち、各ステップの終端での電源値を渡してください。
+- `vcvs(a,b,pos,neg,gain)`、`vccs(a,b,pos,neg,siemens)`、`cccs(a,b,sensor,gain)`、`ccvs(a,b,sensor,ohms)` がそれぞれ E、G、F、H に対応します。sensor は部品配列内の制御用電圧源の添字（0 始まり）です。B 電源には `behavioral(a,b,volts,text,nodes,names)` を使います。volts は電圧源なら true、nodes は接地からの節点名、names は部品順の名前です。
+- `gear_step(parts, previous, older, last_dt, dt)` は直前とその一つ前の状態を使って 2 次 Gear 法で進めます。適応刻みには `integrate(parts, drives, initial, interval, stop, rtol, true)` を使います。
+- 外部ファイルを使う場合は `await expand_includes(text)`（Async、FileSystem 効果）で展開してから `parse_netlist` に渡します。`simulate(deck, rtol)` は測定指定があれば測定結果を、`waveform(deck, rtol)` は常に波形を返します。
 
 ## 計算方法と制約
 
-[ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組み、標準の `std.linalg.solve` で解きます。接地以外の節点数、部品数、BJT 数の合計を N とすると、密行列のサイズは直流・過渡で N × N、交流で 2N × 2N です。ダイオードは 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。降伏と直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
+[ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組みます。接地以外の節点数、部品数、BJT 数の合計を N とすると、方程式の数は直流・過渡で N、交流で 2N です。64 未満は密行列の `std.linalg.solve`、64 以上は非ゼロ要素を集めて `std.sparse.solve` の疎行列 LU 分解で解きます。
+
+非線形の直流解が直接求まらない場合は、独立源を段階的に増やし、仮に追加した接地コンダクタンスを段階的に 0 に戻します。元の回路で収束した場合だけ結果を返します。[初期勾配が 0 の例](circuits/continuation.cir) では出力が 1 V になります。
+
+ダイオードは 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。降伏と直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
 
 解析関数は `Result` を返します。エラーが出たら接地、節点の欠番、理想電圧源の並列接続、直流でコンデンサにより孤立する節点を確認してください。[テスト](src/solver_test.shiki) には電力収支、直列 RLC 共振、充放電、特異な回路などの例があります。
 
 ## 自動刻みと精度検証
+
+過渡解析は既定の後退オイラー法（`.options method=be`）と可変刻み 2 次 Gear 法（`.options method=gear`）を選べます。Gear 法も開始時やパルスの折れ点直後は後退オイラー法を使います。反復が失敗した場合は刻みを 1/4 に縮めて最大 10 回再試行します。
 
 [過渡解析](src/transient.shiki) は 1 ステップと 2 半ステップの差から、コンデンサ電圧、コイル電流、素子内部の電荷の局所誤差を推定します。相対許容値は既定で 0.001、電圧・電流の絶対許容値は 1 µV と 1 nA です。内部電荷には 1e-18 C と微分容量 × 1 µV の和を使います。許容値は最終結果の誤差上限を保証するものではありません。全出力をメモリに保持し、過渡解析は棄却を含む 20 万回の試行で停止します。
 
@@ -157,4 +188,5 @@ sh tests/cli.sh
 python3 tests/compare_ngspice.py
 python3 tests/compare_devices.py
 python3 tests/compare_charge.py
+python3 tests/compare_analysis.py
 ```

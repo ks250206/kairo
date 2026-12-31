@@ -1,0 +1,5 @@
+* Zero initial slope. Source stepping and GMIN allow the solve to start.
+Ibias 0 out 1m
+Bload out 0 I={1m*V(out)^2}
+.op
+.end

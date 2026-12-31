@@ -1,0 +1,10 @@
+* Buffered low-pass step response
+.include "lib/Stage.inc"
+Vin in 0 PULSE(0 1 100u 10u 10u 8m 10m)
+X1 in out filter scale=1
+.options method=gear
+.tran 5u 5m
+.meas tran delay trig v(in) val=0.5 rise=1 targ v(out) val=0.5 rise=1
+.meas tran peak max v(out)
+.meas tran avg_power avg par('-v(in)*i(vin)') from=0 to=5m
+.end

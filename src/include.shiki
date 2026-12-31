@@ -1,0 +1,56 @@
+// The caller controls the read-only root via Shiki's filesystem policy.
+fn relative(base: String, raw: String) -> Result[String, String] {
+  if raw.is_empty() || raw.starts_with("/") || raw.contains("\\") {
+    return Err("expected a relative .include path")
+  }
+  let mut segments: Array[String] = []
+  for item in (base + raw).split("/") {
+    if item == "" || item == "." { continue }
+    if item == ".." {
+      if segments.len() == 0 {
+        return Err(".include leaves circuit root")
+      }
+      let mut parent: Array[String] = []
+      for j in 0..<segments.len() - 1 { parent = parent.push(segments[j]) }
+      segments = parent
+    } else { segments = segments.push(item) }
+  }
+  if segments.len() == 0 {
+    return Err("empty .include path")
+  }
+  Ok(segments.join("/"))
+}
+
+async fn expand(text: String, base: String, active: Array[String]) -> Result[String, String] effects { Async, FileSystem } {
+  let mut output: Array[String] = []
+  for raw in text.lines() {
+    let line = raw.trim().replace("\t", " ")
+    let key = line.split(" ")[0].to_lower()
+    if key != ".include" && key != ".inc" { output = output.push(raw)
+      continue
+    }
+    let mut name = line.slice(key.len(), line.len()).unwrap_or("").split(";")[0].split("$")[0].trim()
+    if name.len() >= 2 && ((name.starts_with("\"") && name.ends_with("\"")) || (name.starts_with("'") && name.ends_with("'"))) {
+      name = name.slice(1, name.len() - 1).unwrap_or("")
+    }
+    let path = relative(base, name)?
+    if active.len() >= 24 {
+      return Err(".include depth limit exceeded")
+    }
+    for old in active { if path == old {
+      return Err("recursive .include " + path)
+    }
+    }
+    let parts = path.split("/")
+    let mut parent = ""
+    for j in 0..<parts.len() - 1 { parent += parts[j] + "/" }
+    let contents = await Fs.read_text(path)?
+    let included = await expand(contents, parent, active.push(path))?
+    output = output.push(included)
+  }
+  Ok(output.join("\n"))
+}
+
+pub async fn expand_includes(text: String) -> Result[String, String] effects { Async, FileSystem } {
+  await expand(text, "", [])
+}

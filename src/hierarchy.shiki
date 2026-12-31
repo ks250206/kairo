@@ -1,6 +1,7 @@
+import expression as ex
 // Flatten each X call with its own namespace. Keep source line numbers for errors.
 pub struct Statement { pub tokens: Array[String], pub line: Int, pub path: String }
-struct Definition { name: String, pins: Array[String], defaults: Map[String, String], body: Array[Statement] }
+struct Definition { name: String, pins: Array[String], defaults: Array[String], globals: Map[String, String], body: Array[Statement] }
 
 fn index_of(items: Array[String], key: String) -> Int {
   for i in 0..<items.len() { if items[i] == key {
@@ -10,40 +11,73 @@ fn index_of(items: Array[String], key: String) -> Int {
   -1
 }
 
-// Subcircuit values are single tokens, never executable expressions.
 fn substitute(value: String, env: Map[String, String], at: String) -> Result[String, String] {
-  if value.starts_with("{") && value.ends_with("}") {
-    let key = value.slice(1, value.len() - 1).unwrap_or("")
-    return env.get(key).ok_or(at + "unknown parameter " + value)
-  }
-  Ok(value)
+  if value.starts_with("{") {
+    if !value.ends_with("}") {
+      return Err(at + "missing }")
+    }
+    match ex.constant(value, env) {
+      Ok(n) => Ok(n),
+      Err(msg) => Err(at + msg),
+    }
+  } else { Ok(value) }
 }
 
-fn arguments(w: Array[String], at: String, env: Map[String, String], defaults: Map[String, String], call: Bool) -> Result[(Int, Map[String, String]), String] {
-  let mut end = w.len()
-  let mut values = defaults
-  let mut seen: Array[String] = []
-  for j in 1..<w.len() {
-    let pair = w[j].split("=")
-    if pair.len() > 1 || w[j] == "params:" {
-      if end == w.len() { end = j }
-      if w[j] == "params:" && j == end { continue }
-      if pair.len() != 2 || pair[0].is_empty() || pair[1].is_empty() || index_of(seen, pair[0]) >= 0 {
-        return Err(at + "invalid or duplicate parameter " + w[j])
+fn parameters(records: Array[Statement], inherited: Map[String, String]) -> Result[Map[String, String], String] {
+  let mut env = inherited
+  let mut defined: Array[String] = []
+  for rec in records {
+    let w = rec.tokens
+    if w[0] != ".param" { continue }
+    let at = "line " + rec.line.to_string() + ": "
+    if w.len() < 2 {
+      return Err(at + "expected .param name=value")
+    }
+    for j in 1..<w.len() {
+      let pair = w[j].split("=")
+      if pair.len() != 2 || pair[0] == "" || index_of(defined, pair[0]) >= 0 {
+        return Err(at + "invalid or duplicate assignment " + w[j])
       }
-      if call && !defaults.get(pair[0]).is_some() {
-        return Err(at + "unknown override " + pair[0])
-      }
-      values = values.insert(pair[0], substitute(pair[1], env, at)?)
-      seen = seen.push(pair[0])
-    } else if j >= end {
-      return Err(at + "expected parameter=value")
+      let value = substitute("{" + pair[1] + "}", env, at)?
+      env = env.insert(pair[0], value)
+      defined = defined.push(pair[0])
     }
   }
-  Ok((end, values))
+  Ok(env)
 }
 
-fn expand(body: Array[Statement], definitions: Array[Definition], path: String, stack: Array[String], pins: Array[String], nodes: Array[String], env: Map[String, String], budget: Int) -> Result[(Array[Statement], Int), String] {
+// Evaluate overrides in caller scope. Resolve dependent defaults in declaration
+// order for every call, so changing R also changes a default C={tau/R}.
+fn bindings(def: Definition, w: Array[String], first: Int, env: Map[String, String], at: String) -> Result[Map[String, String], String] {
+  let mut overrides: Map[String, String] = Map.new()
+  let mut count = 0
+  for j in first..<w.len() {
+    if j == first && w[j] == "params:" { continue }
+    let pair = w[j].split("=")
+    if pair.len() != 2 || pair[0] == "" || overrides.get(pair[0]).is_some() {
+      return Err(at + "invalid or duplicate override " + w[j])
+    }
+    overrides = overrides.insert(pair[0], substitute("{" + pair[1] + "}", env, at)?)
+    count += 1
+  }
+  let mut values = def.globals
+  for token in def.defaults {
+    let pair = token.split("=")
+    if overrides.get(pair[0]).is_some() {
+      values = values.insert(pair[0], overrides.get(pair[0]).unwrap_or(""))
+      count -= 1
+    } else {
+      values = values.insert(pair[0], substitute("{" + pair[1] + "}", values, at)?)
+    }
+  }
+  if count != 0 {
+    return Err(at + "unknown subcircuit override")
+  }
+  Ok(values)
+}
+
+fn expand(body: Array[Statement], definitions: Array[Definition], path: String, stack: Array[String], pins: Array[String], nodes: Array[String], inherited: Map[String, String], budget: Int) -> Result[(Array[Statement], Int), String] {
+  let env = parameters(body, inherited)?
   let mut local: Array[String] = []
   for rec in body {
     let w = rec.tokens
@@ -57,7 +91,22 @@ fn expand(body: Array[Statement], definitions: Array[Definition], path: String, 
     let at = "line " + rec.line.to_string() + ": " + path
     let name = w[0]
     let kind = name.slice(0, 1).unwrap_or("")
-    if kind != "x" {
+    if name == ".param" { continue }
+    if kind == "b" {
+      if w.len() != 5 {
+        return Err(at + "expected B name, terminals and V= or I= expression")
+      }
+      w[4] = ex.scope(w[4], env, path, pins, nodes)?
+    } else if name == ".measure" || name == ".meas" {
+      for j in 4..<w.len() {
+        let pair = w[j].split("=")
+        if pair.len() == 2 && pair[1].starts_with("{") {
+          w[j] = pair[0] + "=" + substitute(pair[1], env, at)?
+        } else if w[j].starts_with("{") {
+          w[j] = ex.scope(w[j], env, path, pins, nodes)?
+        }
+      }
+    } else if kind != "x" {
       for j in 1..<w.len() { w[j] = substitute(w[j], env, at)? }
     }
     if kind == "." {
@@ -76,7 +125,7 @@ fn expand(body: Array[Statement], definitions: Array[Definition], path: String, 
           }
         }
       }
-      let count = if kind == "x" { end - 2 } else if kind == "m" { 4 } else if kind == "q" { 3 } else { 2 }
+      let count = if kind == "x" { end - 2 } else if kind == "m" || kind == "e" || kind == "g" { 4 } else if kind == "q" { 3 } else { 2 }
       if count < 1 || w.len() < count + 2 {
         return Err(at + "incomplete element " + name)
       }
@@ -105,8 +154,8 @@ fn expand(body: Array[Statement], definitions: Array[Definition], path: String, 
             }
             let mut actual: Array[String] = []
             for j in 1..=count { actual = actual.push(w[j]) }
-            let (_, bindings) = arguments(w, at, env, def.defaults, true)?
-            let (expanded, remain) = expand(def.body, definitions, path + name + ".", stack.push(target), def.pins, actual, bindings, left - 1)?
+            let scope = bindings(def, w, end, env, at)?
+            let (expanded, remain) = expand(def.body, definitions, path + name + ".", stack.push(target), def.pins, actual, scope, left - 1)?
             left = remain
             for child in expanded { out = out.push(child) }
             found = true
@@ -118,6 +167,7 @@ fn expand(body: Array[Statement], definitions: Array[Definition], path: String, 
         }
         continue
       }
+      if kind == "f" || kind == "h" { w[3] = path + w[3] }
       if (kind == "q" || kind == "m" || kind == "d") && index_of(local, w[count + 1]) >= 0 {
         w[count + 1] = path + w[count + 1]
       }
@@ -138,7 +188,15 @@ pub fn flatten(records: Array[Statement]) -> Result[Array[Statement], String] {
   let mut pins: Array[String] = []
   let mut current = ""
   let empty: Map[String, String] = Map.new()
-  let mut defaults = empty
+  let mut globals: Array[Statement] = []
+  let mut inside = false
+  for rec in records {
+    if rec.tokens[0] == ".subckt" { inside = true }
+    if rec.tokens[0] == ".ends" { inside = false }
+    if !inside && rec.tokens[0] == ".param" { globals = globals.push(rec) }
+  }
+  let outer = parameters(globals, empty)?
+  let mut defaults: Array[String] = []
   for rec in records {
     let w = rec.tokens
     let at = "line " + rec.line.to_string() + ": "
@@ -153,8 +211,21 @@ pub fn flatten(records: Array[Statement]) -> Result[Array[Statement], String] {
       }
       pins = []
       body = []
-      let (end, params) = arguments(w, at, empty, empty, false)?
-      defaults = params
+      let mut end = w.len()
+      let mut keys: Array[String] = []
+      defaults = []
+      for j in 2..<w.len() {
+        if w[j] == "params:" || w[j].contains("=") || j > end {
+          if end == w.len() { end = j }
+          if j == end && w[j] == "params:" { continue }
+          let pair = w[j].split("=")
+          if pair.len() != 2 || pair[0] == "" || pair[1] == "" || index_of(keys, pair[0]) >= 0 {
+            return Err(at + "invalid parameter " + w[j])
+          }
+          keys = keys.push(pair[0])
+          defaults = defaults.push(w[j])
+        }
+      }
       if end <= 2 {
         return Err(at + "missing subcircuit pins")
       }
@@ -168,7 +239,7 @@ pub fn flatten(records: Array[Statement]) -> Result[Array[Statement], String] {
       if current == "" || w.len() > 2 || (w.len() == 2 && current != w[1]) {
         return Err(at + "unmatched .ends")
       }
-      definitions = definitions.push(Definition { name: current, pins: pins, defaults: defaults, body: body })
+      definitions = definitions.push(Definition { name: current, pins: pins, defaults: defaults, globals: outer, body: body })
       current = ""
     } else if current == "" { top = top.push(rec) }
     else { body = body.push(rec) }
@@ -176,13 +247,7 @@ pub fn flatten(records: Array[Statement]) -> Result[Array[Statement], String] {
   if current != "" {
     return Err("missing .ends for " + current)
   }
-  if definitions.len() == 0 {
-    for rec in top { if rec.tokens[0].starts_with("x") {
-      return Err("line " + rec.line.to_string() + ": unknown subcircuit")
-    }
-    }
-    return Ok(top)
-  }
-  let (flat, _) = expand(top, definitions, "", [], [], [], empty, 4096)?
+  let budget = if definitions.len() == 0 { top.len() + 1 } else { 4096 }
+  let (flat, _) = expand(top, definitions, "", [], [], [], empty, budget)?
   Ok(flat)
 }

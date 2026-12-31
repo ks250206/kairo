@@ -52,6 +52,7 @@ fn sample(w: Array[F64], t: F64) -> (F64, F64) {
 
 fn excite(parts: Array[k.Part], drives: Array[Drive], time: F64) -> Result[Array[k.Part], String] {
   let mut circuit = parts
+  for j in 0..<parts.len() { if parts[j].kind == "BV" || parts[j].kind == "BI" { circuit[j] = k.at_time(parts[j], time) } }
   for d in drives {
     let (value, _) = sample(d.wave, time)
     circuit[d.index] = k.with_source(parts[d.index], value)?
@@ -70,7 +71,7 @@ fn error_ratio(a: F64, b: F64, absolute: F64, relative: F64) -> F64 {
   (a - b).abs() / (absolute + relative * a.abs().max(b.abs()))
 }
 
-// Compare a full backward Euler step with two half steps. Only energy storage
+// Compare a full integration step with two half steps. Only energy storage
 // variables carry history, so algebraic currents do not drive step rejection.
 fn estimate(parts: Array[k.Part], coarse: k.State, fine: k.State, tol: F64) -> F64 {
   let mut ratio = 0.0
@@ -99,6 +100,26 @@ fn estimate(parts: Array[k.Part], coarse: k.State, fine: k.State, tol: F64) -> F
 
 /// Adaptive integration with uniform output samples, including t=0 and stop.
 pub fn transient(parts: Array[k.Part], drives: Array[Drive], initial: k.State, interval: F64, stop: F64, rtol: F64) -> Result[Trace, String] {
+  integrate(parts, drives, initial, interval, stop, rtol, false)
+}
+
+fn trial(mid: Array[k.Part], last: Array[k.Part], state: k.State, older: k.State, previous: F64, h: F64, gear: Bool) -> Result[(k.State, k.State), String] {
+  if gear && previous > 0.0 {
+    let coarse = k.gear_step(last, state, older, previous, h)?
+    let half = k.gear_step(mid, state, older, previous, h * 0.5)?
+    let fine = k.gear_step(last, half, state, h * 0.5, h * 0.5)?
+    return Ok((coarse, fine))
+  }
+  let coarse = k.step(last, state, h)?
+  let half = k.step(mid, state, h * 0.5)?
+  Ok((coarse, k.step(last, half, h * 0.5)?))
+}
+
+/// Select Gear 2 or backward Euler. Restart at pulse corners.
+pub fn integrate(parts: Array[k.Part], drives: Array[Drive], initial: k.State, interval: F64, stop: F64, rtol: F64, gear: Bool) -> Result[Trace, String] {
+  let mut older = initial
+  let mut previous = 0.0
+  let mut retries = 0
   if !interval.is_finite() || !stop.is_finite() || interval <= 0.0 || stop <= 0.0 || !rtol.is_finite() || rtol <= 0.0 || rtol >= 1.0 {
     return Err("invalid transient interval, stop or tolerance")
   }
@@ -124,11 +145,13 @@ pub fn transient(parts: Array[k.Part], drives: Array[Drive], initial: k.State, i
         return Err("transient step limit exceeded")
       }
       h = h.min(target - t)
+      let mut corner = stop + 1.0
       for d in drives {
         let (_, until) = sample(d.wave, t)
         if until <= 0.0 {
           return Err("waveform time resolution exceeded")
         }
+        if d.wave.len() == 7 { corner = corner.min(t + until) }
         h = h.min(until)
       }
       if t + h <= t || h <= 0.0 {
@@ -138,12 +161,25 @@ pub fn transient(parts: Array[k.Part], drives: Array[Drive], initial: k.State, i
       h = end - t
       let mid = excite(parts, drives, t + 0.5 * h)?
       let last = excite(parts, drives, end)?
-      let coarse = k.step(last, state, h)?
-      let half = k.step(mid, state, h * 0.5)?
-      let fine = k.step(last, half, h * 0.5)?
+      let (coarse, fine) = match trial(mid, last, state, older, previous, h, gear) {
+        Ok(pair) => pair,
+        Err(msg) => {
+          if retries >= 10 || h < 1e-15 * interval.min(stop) {
+            return Err("at t=" + t.to_string() + ": " + msg)
+          }
+          retries += 1
+          rejected += 1
+          h *= 0.25
+          continue
+        },
+      }
+      retries = 0
       let ratio = estimate(parts, coarse, fine, rtol)
-      let factor = (0.9 / ratio.max(1e-12).sqrt()).min(2.0).max(0.1)
+      let exponent = if gear && previous > 0.0 { 1.0 / 3.0 } else { 0.5 }
+      let factor = (0.9 / ratio.max(1e-12).pow(exponent)).min(2.0).max(0.1)
       if ratio <= 1.0 {
+        previous = if end >= corner * (1.0 - 1e-14) { 0.0 } else { h }
+        older = state
         state = fine
         t = end
         accepted += 1

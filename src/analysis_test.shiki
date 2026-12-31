@@ -1,0 +1,110 @@
+import solver as k
+import transient as tr
+import netlist as sp
+
+@test fn sparse_resistor_chain() -> Result[Unit, String] {
+  let mut parts = [k.voltage(1, 0, 10.0)]
+  for j in 1..=500 { parts = parts.push(k.resistor(j, if j == 500 { 0 } else { j + 1 }, 1000.0)) }
+  let s = k.dc(parts)?
+  assert (s.v[251] - 5.0).abs() < 1e-8
+  assert (s.i[500] - 2e-5).abs() < 1e-12
+  let a = k.ac(parts, 1000.0)?
+  assert (a.re.v[251] - 5.0).abs() < 1e-8 && a.im.v[251].abs() < 1e-12
+  Ok(())
+}
+
+@test fn controlled_signs_and_forward_reference() -> Result[Unit, String] {
+  let p = [k.vcvs(2, 0, 0, 1, 2.0), k.vccs(3, 0, 1, 0, 1e-3), k.cccs(4, 0, 5, 3.0), k.ccvs(5, 0, 5, 500.0), k.resistor(1, 0, 1000.0), k.voltage(1, 0, 2.0), k.resistor(3, 0, 1000.0), k.resistor(4, 0, 1000.0)]
+  let s = k.dc(p)?
+  assert (s.v[2] + 4.0).abs() < 1e-10 && (s.v[3] + 2.0).abs() < 1e-10
+  assert (s.v[4] - 6.0).abs() < 1e-10 && (s.v[5] + 1.0).abs() < 1e-10
+  let a = k.ac(p, 100.0)?
+  assert (a.re.v[4] - 6.0).abs() < 1e-10
+  Ok(())
+}
+
+@test fn scoped_expressions_and_ac_jacobian() -> Result[Unit, String] {
+  let d = sp.parse_netlist(".param gain={2^3/4}\nV1 in 0 DC 2 AC 1\nX1 in out cell k={gain+1}\n.subckt cell a y k=1\n.param t={max(1,k)}\nB1 y 0 V={t * v(a)^2 + sin(pi/2)}\n.ends\n.ac lin 1 100 100")?
+  let s = k.dc(d.parts)?
+  assert (s.v[2] - 13.0).abs() < 1e-10
+  let a = k.small_signal(d.ac_parts, s, d.imaginary, 100.0)?
+  assert (a.re.v[2] - 12.0).abs() < 1e-10
+  Ok(())
+}
+
+@test fn continuation_and_singularity() -> Result[Unit, String] {
+  let d = sp.parse_netlist("I1 0 out 1m\nB1 out 0 I={1m*v(out)^2}")?
+  let s = k.dc(d.parts)?
+  assert (s.v[1] - 1.0).abs() < 1e-8
+  let singular = sp.parse_netlist("V1 x 0 1\nB1 z 0 I={0*v(z)}")?
+  assert k.dc(singular.parts).is_err()
+  Ok(())
+}
+
+@test fn gear_variable_step_rc_rl() -> Result[Unit, String] {
+  let p = [k.voltage(1, 0, 1.0), k.resistor(1, 2, 1.0), k.capacitor(2, 0, 1.0), k.resistor(1, 3, 1.0), k.inductor(3, 0, 1.0)]
+  let origin = k.zero(p)?
+  let first = k.step(p, origin, 0.1)?
+  let next = k.gear_step(p, first, origin, 0.1, 0.2)?
+  // r=2 gives (5x - 9x1 + 4x0)/0.6 = 1 - x
+  let exact = (0.6 + 9.0 / 11.0) / 5.6
+  assert (next.v[2] - exact).abs() < 1e-12
+  assert (next.i[4] - exact).abs() < 1e-12
+  let g = tr.integrate(p, [], origin, 0.05, 1.0, 0.001, true)?
+  let be = tr.transient(p, [], origin, 0.05, 1.0, 0.001)?
+  let ref = 1.0 - (-1.0).exp()
+  assert (g.states[20].v[2] - ref).abs() < (be.states[20].v[2] - ref).abs()
+  assert k.gear_step(p, first, origin, 0.0, 0.2).is_err()
+  Ok(())
+}
+
+@test fn gear_diffusion_history() -> Result[Unit, String] {
+  let diode = k.diode_storage(k.diode(1, 0, 1e-14, 1.0), 1e-8, 0.0, 1.0, 0.5, 0.5)?
+  let p0 = [k.voltage(1, 0, 0.45), diode]
+  let p1 = [k.voltage(1, 0, 0.5), diode]
+  let p2 = [k.voltage(1, 0, 0.55), diode]
+  let a = k.dc(p0)?
+  let b = k.dc(p1)?
+  let c = k.dc(p2)?
+  let d = k.gear_step(p2, b, a, 1e-8, 1e-8)?
+  let expected = c.i[1] + (3.0 * c.i[1] - 4.0 * b.i[1] + a.i[1]) / 2.0
+  assert (d.i[1] - expected).abs() < 1e-12
+  Ok(())
+}
+
+@test fn measure_windows_and_edges() -> Result[Unit, String] {
+  let d = sp.parse_netlist("B1 out 0 V=time\nR1 out 0 1k\n.tran 0.2 1\n.meas tran mean avg v(out) from=0.1 to=0.9\n.meas tran rms1 rms v(out)\n.meas tran area integ v(out)\n.meas tran gap trig v(out) val=0.1 rise=1 targ v(out) val=0.65 cross=1\n.meas tran sample find v(out) at=0.25")?
+  let rows = sp.simulate(d, 0.001)?.split("\n")
+  assert rows.len() == 6
+  let expected = [0.5, (1.0 / 3.0).sqrt(), 0.5, 0.55, 0.25]
+  for j in 0..<expected.len() {
+    let actual = rows[j + 1].split(",")[1].to_f64().ok_or("measurement")?
+    assert (actual - expected[j]).abs() < 1e-12
+  }
+  Ok(())
+}
+
+@test fn measure_phase_and_differential() -> Result[Unit, String] {
+  let d = sp.parse_netlist("V1 a 0 ac 1 0\nV2 b 0 ac 1 90\n.ac lin 2 1 2\n.meas ac amp max vm(a,b)\n.meas ac phase find vp(b) at=1")?
+  let rows = sp.simulate(d, 0.001)?.split("\n")
+  assert (rows[1].split(",")[1].to_f64().ok_or("magnitude")? - 2.0.sqrt()).abs() < 1e-10
+  assert (rows[2].split(",")[1].to_f64().ok_or("phase")? - 1.57079632679).abs() < 1e-9
+  Ok(())
+}
+
+@test fn reject_bad_inputs() -> Result[Unit, String] {
+  assert sp.parse_netlist(".param r={1/0}\nR1 a 0 {r}").is_err()
+  assert sp.parse_netlist("R1 a 0 {unknown}").is_err()
+  assert sp.parse_netlist("V1 x 0 1\nF1 y 0 missing 1").is_err()
+  assert sp.parse_netlist("B1 x 0 V=bad(1)").is_err()
+  assert sp.parse_netlist(".options method=unknown\nR1 a 0 1k").is_err()
+  let d = sp.parse_netlist("V1 x 0 1\n.dc v1 0 1 0.5\n.meas dc miss when v(x)=2")?
+  assert sp.simulate(d, 0.001).is_err()
+  Ok(())
+}
+
+@test fn dependent_defaults() -> Result[Unit, String] {
+  let d = sp.parse_netlist(".param base=1k\nV1 in 0 1\nX1 in 0 cell r=2k\n.subckt cell a b params: r={base} load={2*r}\nR1 a b {load}\n.ends")?
+  assert (k.dc(d.parts)?.i[1] - 0.00025).abs() < 1e-12
+  Ok(())
+}

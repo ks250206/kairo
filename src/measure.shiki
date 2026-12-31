@@ -1,0 +1,236 @@
+import expression as ex
+
+struct Table {
+  mode: String, nodes: Array[String], names: Array[String], axis: Array[F64], rows: Array[Array[F64]],
+}
+
+// The sweep axis and sampled values are exactly those exported by --wave.
+fn series(table: Table, raw: String) -> Result[Array[F64], String] {
+  let mut text = raw
+  if raw.starts_with("par('") && raw.ends_with("')") { text = raw.slice(5, raw.len() - 2).unwrap_or("") }
+  let ac = table.mode == "ac"
+  let mut component = 2
+  let mut db = false
+  if ac {
+    for func in ["vdb", "idb", "vm", "im", "vp", "ip", "vr", "ir", "vi", "ii"] {
+      if text.starts_with(func + "(") {
+        component = if func.ends_with("p") { 3 } else if func.ends_with("r") { 0 } else if func.ends_with("i") { 1 } else { 2 }
+        db = func.ends_with("db")
+        text = text.replace(func + "(", func.slice(0, 1).unwrap_or("") + "(")
+        break
+      }
+    }
+  }
+  let env: Map[String, String] = Map.new()
+  let code = ex.compile(text, env, table.nodes, table.names)?
+  let mut out: Array[F64] = []
+  for j in 0..<table.rows.len() {
+    let row = table.rows[j]
+    // Subtract phasors before measuring a differential voltage.
+    if ac && code.len() == 3 && code[0].name == "ref" && code[1].name == "ref" && code[2].name == "-" && text.contains(",") {
+      let a = code[0].refid
+      let b = code[1].refid
+      let re = (if a == 0 { 0.0 } else { row[4 * (a - 1)] }) - (if b == 0 { 0.0 } else { row[4 * (b - 1)] })
+      let im = (if a == 0 { 0.0 } else { row[4 * (a - 1) + 1] }) - (if b == 0 { 0.0 } else { row[4 * (b - 1) + 1] })
+      let mag = (re * re + im * im).sqrt()
+      if db && mag == 0.0 {
+        return Err("dB requires a positive magnitude")
+      }
+      let x = if db { 20.0 * mag.log10() } else if component == 0 { re } else if component == 1 { im } else if component == 3 { im.atan2(re) } else { mag }
+      out = out.push(x)
+      continue
+    }
+    let mut v = [0.0]
+    let mut i: Array[F64] = []
+    for col in 0..<(table.nodes.len() - 1 + table.names.len()) {
+      let x = if ac && component == 3 { row[4 * col + 3] * 0.017453292519943295 } else if ac { row[4 * col + component] } else { row[col] }
+      if col < table.nodes.len() - 1 { v = v.push(x) } else { i = i.push(x) }
+    }
+    let (value, _) = ex.evaluate(code, v, i, table.axis[j], 0)?
+    if db && value <= 0.0 {
+      return Err("dB requires a positive magnitude")
+    }
+    out = out.push(if db { 20.0 * value.log10() } else { value })
+  }
+  Ok(out)
+}
+
+fn crossing(t: Table, signal: String, level: F64, w: Array[String], start: Int, end: Int) -> Result[F64, String] {
+  let y = series(t, signal)?
+  let mut edge = "cross"
+  let mut count = 1
+  let mut delay = t.axis[0]
+  let mut delayed = false
+  for j in start..<end {
+    let pair = w[j].split("=")
+    if pair.len() != 2 {
+      return Err("invalid edge option " + w[j])
+    }
+    if pair[0] == "td" { delay = ex.spice_number(pair[1])?
+      delayed = true
+    }
+    else if pair[0] == "rise" || pair[0] == "fall" || pair[0] == "cross" {
+      edge = pair[0]
+      count = pair[1].to_int().ok_or("expected integer edge count")?
+      if count < 1 {
+        return Err("edge count must be positive")
+      }
+    } else {
+      return Err("unknown edge option " + pair[0])
+    }
+  }
+  for j in 1..<y.len() {
+    let a = y[j - 1]
+    let b = y[j]
+    if (edge != "fall" && a < level && b >= level) || (edge != "rise" && a > level && b <= level) {
+      let x = t.axis[j - 1] + (level - a) / (b - a) * (t.axis[j] - t.axis[j - 1])
+      if delayed && x < delay { continue }
+      count -= 1
+      if count == 0 {
+        return Ok(x)
+      }
+    }
+  }
+  Err("threshold not crossed for " + signal)
+}
+
+fn assignment(text: String, key: String) -> Result[F64, String] {
+  let pair = text.split("=")
+  if pair.len() != 2 || pair[0] != key {
+    return Err("expected " + key + "=value")
+  }
+  ex.spice_number(pair[1])
+}
+
+fn measure(t: Table, w: Array[String]) -> Result[F64, String] {
+  if w.len() < 5 || w[1] != t.mode {
+    return Err("expected .measure " + t.mode + " name operation signal")
+  }
+  let kind = w[3]
+  if kind == "when" {
+    let test = w[4].split("=")
+    if test.len() != 2 {
+      return Err("expected WHEN signal=level")
+    }
+    return crossing(t, test[0], ex.spice_number(test[1])?, w, 5, w.len())
+  }
+  if kind == "trig" {
+    let mut pos = 6
+    while pos < w.len() && w[pos] != "targ" { pos += 1 }
+    if pos + 2 >= w.len() {
+      return Err("expected TRIG signal VAL=... TARG signal VAL=...")
+    }
+    let a = crossing(t, w[4], assignment(w[5], "val")?, w, 6, pos)?
+    let b = crossing(t, w[pos + 1], assignment(w[pos + 2], "val")?, w, pos + 3, w.len())?
+    return Ok(b - a)
+  }
+  let y = series(t, w[4])?
+  let x = t.axis
+  let last = x.len() - 1
+  if kind == "find" && w.len() == 6 {
+    let target = assignment(w[5], "at")?
+    for j in 0..=last {
+      if (target - x[j]).abs() <= 1e-13 * target.abs() {
+        return Ok(y[j])
+      }
+      if j > 0 && target >= x[j].min(x[j - 1]) && target <= x[j].max(x[j - 1]) {
+        return Ok(y[j - 1] + (y[j] - y[j - 1]) * (target - x[j - 1]) / (x[j] - x[j - 1]))
+      }
+    }
+    return Err("AT outside sweep")
+  }
+  if kind != "min" && kind != "max" && kind != "pp" && kind != "avg" && kind != "rms" && kind != "integ" {
+    return Err("unsupported measurement " + kind)
+  }
+  let mut lo = x[0].min(x[last])
+  let mut hi = x[0].max(x[last])
+  for j in 5..<w.len() {
+    if w[j].starts_with("from=") { lo = assignment(w[j], "from")? }
+    else if w[j].starts_with("to=") { hi = assignment(w[j], "to")? }
+    else {
+      return Err("expected FROM or TO")
+    }
+  }
+  if last == 0 && w.len() == 5 {
+    return Ok(if kind == "pp" || kind == "integ" { 0.0 } else if kind == "rms" { y[0].abs() } else { y[0] })
+  }
+  if hi <= lo || lo < x[0].min(x[last]) - 1e-12 * lo.abs() || hi > x[0].max(x[last]) + 1e-12 * hi.abs() {
+    return Err("invalid measurement window")
+  }
+  let mut integral = 0.0
+  let mut minimum = 1e308
+  let mut maximum = -1e308
+  for j in 1..=last {
+    let a = lo.max(x[j - 1].min(x[j]))
+    let b = hi.min(x[j - 1].max(x[j]))
+    if b <= a { continue }
+    let slope = (y[j] - y[j - 1]) / (x[j] - x[j - 1])
+    let u = y[j - 1] + slope * (a - x[j - 1])
+    let v = y[j - 1] + slope * (b - x[j - 1])
+    minimum = minimum.min(u).min(v)
+    maximum = maximum.max(u).max(v)
+    if kind == "rms" { integral += (b - a) * (u * u + u * v + v * v) / 3.0 }
+    else { integral += (b - a) * (u + v) * 0.5 }
+  }
+  if kind == "max" {
+    return Ok(maximum)
+  }
+  if kind == "min" {
+    return Ok(minimum)
+  }
+  if kind == "pp" {
+    return Ok(maximum - minimum)
+  }
+  if kind == "rms" {
+    return Ok((integral / (hi - lo)).sqrt())
+  }
+  if kind == "avg" {
+    return Ok(integral / (hi - lo))
+  }
+  Ok(if x[last] < x[0] { -integral } else { integral })
+}
+
+pub fn report(csv: String, command: String, nodes: Array[String], names: Array[String], requests: Array[Array[String]]) -> Result[String, String] {
+  let lines = csv.split("\n")
+  let mut axis: Array[F64] = []
+  let mut rows: Array[Array[F64]] = []
+  for j in 1..<lines.len() {
+    let cells = lines[j].split(",")
+    let mut values: Array[F64] = []
+    for k in 0..<cells.len() {
+      let value = cells[k].to_f64().ok_or("invalid measurement sample")?
+      if k == 0 && command != ".op" { axis = axis.push(value) }
+      else { values = values.push(value) }
+    }
+    if command == ".op" { axis = axis.push(0.0) }
+    rows = rows.push(values)
+  }
+  if axis.len() == 0 {
+    return Err("no measurement samples")
+  }
+  let t = Table { mode: command.slice(1, command.len()).unwrap_or(""), nodes: nodes, names: names, axis: axis, rows: rows }
+  let mut result = ["measurement,value"]
+  let mut seen: Array[String] = []
+  for w in requests {
+    let name = w.get(2).ok_or("missing measurement name")?
+    if name.contains(",") {
+      return Err("invalid measurement name")
+    }
+    for previous in seen { if name == previous {
+      return Err("duplicate measurement " + name)
+    }
+    }
+    seen = seen.push(name)
+    let x = match measure(t, w) {
+      Ok(x) => x,
+      Err(msg) => {
+        return Err(name + ": " + msg)
+      },
+    }
+    if !x.is_finite() {
+      return Err(name + ": non-finite result")
+    }
+    result = result.push(name + "," + x.to_string())
+  }
+  Ok(result.join("\n"))
+}

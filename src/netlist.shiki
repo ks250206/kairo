@@ -1,3 +1,5 @@
+import measure as ms
+import expression as ex
 import hierarchy as h
 import solver as k
 import transient as tr
@@ -11,31 +13,13 @@ pub struct Deck {
   pub imaginary: Array[F64],
   pub command: Array[String],
   pub line: Int,
+  pub gear: Bool,
+  pub measures: Array[Array[String]],
 }
 
 fn location(line: Int) -> String { "line " + line.to_string() + ": " }
 
-/// SPICE engineering notation. M is milli, MEG is mega.
-pub fn spice_number(token: String) -> Result[F64, String] {
-  let s = token.to_lower()
-  let suffixes = ["meg", "t", "g", "k", "m", "u", "µ", "n", "p", "f"]
-  let scales = [1e6, 1e12, 1e9, 1e3, 1e-3, 1e-6, 1e-6, 1e-9, 1e-12, 1e-15]
-  let mut numeric = s
-  let mut scale = 1.0
-  for j in 0..<suffixes.len() {
-    if s.ends_with(suffixes[j]) {
-      numeric = s.slice(0, s.len() - suffixes[j].len()).unwrap_or("")
-      scale = scales[j]
-      break
-    }
-  }
-  let x = numeric.to_f64().ok_or("invalid SPICE number " + token)? * scale
-  if !x.is_finite() {
-    return Err("number out of range " + token)
-  }
-  Ok(x)
-}
-
+pub fn spice_number(token: String) -> Result[F64, String] { ex.spice_number(token) }
 fn number(s: String, line: Int) -> Result[F64, String] {
   match spice_number(s) {
     Ok(x) => Ok(x),
@@ -182,6 +166,41 @@ fn source(w: Array[String], line: Int) -> Result[Source, String] {
   Ok(Source { bias: dc, real: ac * phase.cos(), imag: ac * phase.sin(), wave: wave })
 }
 
+// Keep braces intact while tokenizing device fields.
+fn protect(record: String) -> Result[String, String] {
+  if !record.contains("{") && !record.contains("}") {
+    return Ok(record)
+  }
+  let mut inside = false
+  let mut result = ""
+  for j in 0..<record.len() {
+    let c = record.slice(j, j + 1).unwrap_or("")
+    if c == "{" {
+      if inside {
+        return Err("nested expression braces")
+      }
+      inside = true
+    }
+    if c == "}" {
+      if !inside {
+        return Err("unmatched }")
+      }
+      inside = false
+    }
+    if inside {
+      if c != " " && c != "\t" { result += c.replace("(", "[").replace(")", "]").replace(",", "|") }
+    } else { result += c }
+  }
+  if inside {
+    return Err("missing }")
+  }
+  Ok(result)
+}
+
+fn fields(record: String) -> Array[String] {
+  record.replace("\t", " ").split(" ").iter().filter(fn(s: String) { !s.is_empty() }).collect()
+}
+
 /// Parse one circuit. Use a leading '*' comment or .title for the title.
 pub fn parse_netlist(text: String) -> Result[Deck, String] {
   let lines = text.replace("\r", "").split("\n")
@@ -210,32 +229,52 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
   let mut command: Array[String] = []
   let mut origin = 0
   for j in 0..<records.len() {
-    let mut w = words(records[j])
+    let record = protect(records[j])?
+    let mut w = words(record)
     let line = numbers[j]
     if w.len() == 0 {
       return Err(location(line) + "empty statement")
     }
     if w[0] == ".title" { continue }
-    let record = records[j]
-    if record.split("(").len() != record.split(")").len() || record.split(")").len() > 2 || record.split("(")[0].split(")").len() > 1 {
+    if w[0].starts_with("b") {
+      let pair = record.split("=")
+      if pair.len() != 2 {
+        return Err(location(line) + "expected B expression")
+      }
+      w = fields(pair[0]).push(pair[1].trim())
+    } else if w[0] == ".measure" || w[0] == ".meas" {
+      w = fields(record.replace(" =", "=").replace("= ", "="))
+    } else if record.split("(").len() != record.split(")").len() || record.split(")").len() > 2 || record.split("(")[0].split(")").len() > 1 {
       return Err(location(line) + "invalid parentheses")
     }
     if record.split("\"").len() > 1 {
       return Err(location(line) + "quoted strings are not supported")
     }
-    if w[0] == ".subckt" || w[0].starts_with("x") {
+    if w[0] == ".subckt" || w[0] == ".param" || w[0].starts_with("x") {
       // Preserve assignment boundaries when the number of ports is unknown.
       let spaced = record.replace("=", " = ").replace("\t", " ").split(" ").iter().filter(fn(s: String) { !s.is_empty() }).collect().join(" ")
       w = spaced.replace(" = ", "=").split(" ")
     }
+    if records[j].contains("{") {
+      for idx in 0..<w.len() { w[idx] = w[idx].replace("[", "(").replace("]", ")").replace("|", ",") }
+    }
     statements = statements.push(h.Statement { tokens: w, line: line, path: "" })
   }
   let flat = h.flatten(statements)?
+  let mut gear = false
+  let mut measures: Array[Array[String]] = []
   let mut models: Array[Model] = []
   for rec in flat {
     let w = rec.tokens
     let line = rec.line
-    if w[0] == ".model" {
+    if w[0] == ".measure" || w[0] == ".meas" { measures = measures.push(w) }
+    else if w[0] == ".save" && w.len() == 2 && w[1] == "all" { continue }
+    else if w[0] == ".options" || w[0] == ".option" {
+      if w.len() != 3 || w[1] != "method" || (w[2] != "gear" && w[2] != "gear2" && w[2] != "be") {
+        return Err(location(line) + "expected .options method=gear or method=be")
+      }
+      gear = w[2] != "be"
+    } else if w[0] == ".model" {
       let m = model(w, line)?
       for other in models { if other.name == m.name {
         return Err(location(line) + "duplicate model " + m.name)
@@ -260,28 +299,51 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
   let mut signal: Array[k.Part] = []
   let mut imaginary: Array[F64] = []
   let mut grounded = false
+  let mut seen_names: Map[String, Int] = Map.new()
+  // Resolve forward references to sensing sources and remote control nodes.
+  let mut all_names: Array[String] = []
+
+  let mut ids: Map[String, Int] = Map.new()
+  ids = ids.insert("0", 0)
+  for rec in flat {
+    let w = rec.tokens
+    if w[0].starts_with(".") { continue }
+    let kind = w[0].slice(0, 1).unwrap_or("")
+    let count = if kind == "m" || kind == "e" || kind == "g" { 4 } else if kind == "q" { 3 } else { 2 }
+    if w.len() < count + 2 {
+      return Err(location(rec.line) + "incomplete device " + w[0])
+    }
+    all_names = all_names.push(rec.path + w[0])
+
+    for j in 1..=count {
+      let node = if w[j] == "gnd" { "0" } else { w[j] }
+      if node == "0" { grounded = true }
+      if !ids.get(node).is_some() { ids = ids.insert(node, nodes.len())
+        nodes = nodes.push(node)
+      }
+    }
+  }
+
   for rec in flat {
     let w = rec.tokens
     let line = rec.line
     if w[0].starts_with(".") { continue }
     let name = rec.path + w[0]
     let kind = w[0].slice(0, 1).unwrap_or("")
-    let count = if kind == "m" { 4 } else if kind == "q" { 3 } else { 2 }
+    let count = if kind == "m" || kind == "e" || kind == "g" { 4 } else if kind == "q" { 3 } else { 2 }
     if w.len() < count + 2 {
       return Err(location(line) + "expected name, two nodes and value (use * for a title)")
     }
-    if find(names, name) >= 0 {
+    if seen_names.get(name).is_some() {
       return Err(location(line) + "duplicate part " + name)
     }
     let mut pins: Array[Int] = []
     for q in 1..=count {
       let node = if w[q] == "gnd" { "0" } else { w[q] }
-      if node == "0" { grounded = true }
-      if find(nodes, node) < 0 { nodes = nodes.push(node) }
-      pins = pins.push(find(nodes, node))
+      pins = pins.push(ids.get(node).ok_or("missing node")?)
     }
     let a = pins[0]
-    let b = if count > 2 { pins[2] } else { pins[1] }
+    let b = if kind == "m" || kind == "q" { pins[2] } else { pins[1] }
     if a == b {
       return Err(location(line) + "identical terminals on " + name)
     }
@@ -303,7 +365,30 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       }
       signal = signal.push(k.with_source(e, re)?)
     } else {
-      if kind == "d" || kind == "q" || kind == "m" {
+      if kind == "b" || kind == "e" || kind == "g" || kind == "f" || kind == "h" {
+        if kind == "b" {
+          if w.len() != 5 || (w[3] != "v" && w[3] != "i") {
+            return Err(location(line) + "expected V= or I=")
+          }
+          e = k.behavioral(a, b, w[3] == "v", w[4], nodes, all_names)?
+        } else if kind == "e" || kind == "g" {
+          if w.len() != 6 {
+            return Err(location(line) + "expected two control nodes and gain")
+          }
+          let gain = number(w[5], line)?
+          e = if kind == "e" { k.vcvs(a, b, pins[2], pins[3], gain) } else { k.vccs(a, b, pins[2], pins[3], gain) }
+        } else {
+          if w.len() != 5 {
+            return Err(location(line) + "expected control source and gain")
+          }
+          let sensor = find(all_names, w[3])
+          if sensor < 0 {
+            return Err(location(line) + "unknown control source " + w[3])
+          }
+          let gain = number(w[4], line)?
+          e = if kind == "f" { k.cccs(a, b, sensor, gain) } else { k.ccvs(a, b, sensor, gain) }
+        }
+      } else if kind == "d" || kind == "q" || kind == "m" {
         e = semiconductor(w, pins, models, line)?
       } else {
         if w.len() != 4 {
@@ -323,6 +408,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       signal = signal.push(e)
     }
     imaginary = imaginary.push(im)
+    seen_names = seen_names.insert(name, parts.len())
     names = names.push(name)
     parts = parts.push(e)
   }
@@ -330,7 +416,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
     return Err("missing ground node 0 or GND")
   }
   if command.len() == 0 { command = [".op"] }
-  Ok(Deck { parts: parts, nodes: nodes, names: names, drives: drives, ac_parts: signal, imaginary: imaginary, command: command, line: origin })
+  Ok(Deck { parts: parts, nodes: nodes, names: names, drives: drives, ac_parts: signal, imaginary: imaginary, command: command, line: origin, gear: gear, measures: measures })
 }
 
 fn header(deck: Deck, axis: String, ac: Bool) -> String {
@@ -414,7 +500,7 @@ fn ac_sweep(deck: Deck) -> Result[String, String] {
 }
 
 /// Run exactly one analysis and emit a CSV table with SI values.
-pub fn simulate(deck: Deck, rtol: F64) -> Result[String, String] {
+pub fn waveform(deck: Deck, rtol: F64) -> Result[String, String] {
   let w = deck.command
   let line = deck.line
   let at = location(line)
@@ -457,11 +543,20 @@ pub fn simulate(deck: Deck, rtol: F64) -> Result[String, String] {
     let interval = number(w[1], line)?
     let stop = number(w[2], line)?
     let init = if w.len() == 4 { k.zero(deck.parts)? } else { k.dc(deck.parts)? }
-    let trace = tr.transient(deck.parts, deck.drives, init, interval, stop, rtol)?
+    let trace = tr.integrate(deck.parts, deck.drives, init, interval, stop, rtol, deck.gear)?
     let mut rows = [header(deck, "time_s", false)]
     for j in 0..<trace.times.len() { rows = rows.push(trace.times[j].to_string() + "," + row(trace.states[j])) }
     Ok(rows.join("\n"))
   } else {
     Err(at + "expected .op, .dc source start stop increment, .ac or .tran interval stop [uic]")
   }
+}
+
+/// Return the measurement summary if the deck requested it, otherwise the waveform.
+pub fn simulate(deck: Deck, rtol: F64) -> Result[String, String] {
+  let csv = waveform(deck, rtol)?
+  if deck.measures.len() == 0 {
+    return Ok(csv)
+  }
+  ms.report(csv, deck.command[0], deck.nodes, deck.names, deck.measures)
 }

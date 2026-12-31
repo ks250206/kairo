@@ -1,0 +1,16 @@
+* Four controlled sources and a saturating amplifier
+.param gain=3 rail=2
+V1 in 0 0
+Rs in sense 1k
+Vprobe sense 0 0
+E1 a 0 in 0 {gain}
+G1 b 0 in 0 1m
+Rb b 0 1k
+F1 c 0 Vprobe 2
+Rc c 0 1k
+H1 d 0 Vprobe 1k
+Bclip out 0 V={rail*tanh(gain*V(in)/rail)}
+Bload load 0 I={1m*V(out)}
+Rl load 0 1k
+.dc V1 -2 2 0.05
+.end

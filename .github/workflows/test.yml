@@ -33,10 +33,11 @@ jobs:
           done
       - name: Exercise file, stdin and error paths
         run: sh tests/cli.sh
-      - name: Cross-check diode and transistor circuits against ngspice
+      - name: Cross-check circuits and measurements against ngspice
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ngspice
           python3 tests/compare_ngspice.py
           python3 tests/compare_devices.py
           python3 tests/compare_charge.py
+          python3 tests/compare_analysis.py
