@@ -1,0 +1,61 @@
+// Two-terminal charges internal to a semiconductor. Positive voltage is
+// measured from a to b, with sign reversing the junction for P-type devices.
+pub struct Link {
+  pub a: Int, pub b: Int, pub sign: F64, pub drain: F64,
+  pub saturation: F64, pub emission: F64, pub diffusion: F64,
+  pub cap: F64, pub potential: F64, pub grade: F64, pub fc: F64,
+}
+
+pub struct Stamp {
+  pub a: Int, pub b: Int, pub drain: F64,
+  pub g: F64, pub imag: F64, pub offset: F64,
+}
+
+pub fn stored(e: Link) -> Bool { e.cap > 0.0 || e.diffusion > 0.0 }
+
+// Return Q and dQ/dV. Continue the depletion capacitance with its tangent
+// beyond FC*potential so charge and capacitance are continuous at the join.
+pub fn charge_at(e: Link, v: F64) -> (F64, F64) {
+  let mut q = e.cap * v
+  let mut c = e.cap
+  if e.cap > 0.0 && e.grade > 0.0 {
+    let limit = e.fc * e.potential
+    let t = 1.0 - v.min(limit) / e.potential
+    let excess = (v - limit).max(0.0)
+    let base = e.cap * t.pow(-e.grade)
+    let slope = base * e.grade / (e.potential * t)
+    q = e.cap * e.potential * (1.0 - t.pow(1.0 - e.grade)) / (1.0 - e.grade) + excess * (base + 0.5 * slope * excess)
+    c = base + slope * excess
+  }
+  if e.diffusion > 0.0 {
+    let gain = (v / e.emission).exp()
+    q += e.diffusion * (gain - 1.0)
+    c += e.diffusion * gain / e.emission
+  }
+  (q, c)
+}
+
+pub fn stamp(e: Link, volts: F64, prev: Array[F64], dt: F64, omega: F64) -> Result[Stamp, String] {
+  let v = e.sign * volts
+  let mut g = 0.0
+  let mut current = 0.0
+  let mut imag = 0.0
+  if e.saturation > 0.0 {
+    let forward = e.saturation * (v / e.emission).exp()
+    current = forward - e.saturation
+    g = forward / e.emission
+  }
+  if stored(e) && (dt > 0.0 || omega > 0.0) {
+    let (q, c) = charge_at(e, v)
+    if dt > 0.0 {
+      let (old, _) = charge_at(e, e.sign * (prev[e.a] - prev[e.b]))
+      current += (q - old) / dt
+      g += c / dt
+    } else { imag = omega * c }
+  }
+  let offset = if omega > 0.0 { 0.0 } else { e.sign * (current - g * v) }
+  if !offset.is_finite() || !g.is_finite() || !imag.is_finite() {
+    return Err("junction current or charge overflow")
+  }
+  Ok(Stamp { a: e.a, b: e.b, drain: e.drain, g: g, imag: imag, offset: offset })
+}

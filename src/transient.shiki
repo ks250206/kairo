@@ -1,3 +1,4 @@
+import charge as ch
 import solver as k
 
 pub struct Drive {
@@ -75,6 +76,16 @@ fn estimate(parts: Array[k.Part], coarse: k.State, fine: k.State, tol: F64) -> F
   let mut ratio = 0.0
   for j in 0..<parts.len() {
     let e = parts[j]
+    for link in e.links {
+      if !ch.stored(link) { continue }
+      let a = link.sign * (coarse.v[link.a] - coarse.v[link.b])
+      let b = link.sign * (fine.v[link.a] - fine.v[link.b])
+      let (qa, ca) = ch.charge_at(link, a)
+      let (qb, cb) = ch.charge_at(link, b)
+      // Convert the 1 uV absolute floor to charge using differential C.
+      let floor = 1e-18 + 1e-6 * ca.max(cb)
+      ratio = ratio.max(error_ratio(qa, qb, floor, tol))
+    }
     if e.kind == "C" {
       let a = coarse.v[e.a] - coarse.v[e.b]
       let b = fine.v[e.a] - fine.v[e.b]

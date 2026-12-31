@@ -1,0 +1,10 @@
+* AC feedthrough and output roll-off with gate overlap and junction charge
+Vdd vdd 0 5
+Vin in 0 DC 1.8 AC 1
+Rg in g 10k
+Rd vdd out 2k
+M1 out g 0 0 nch W=100u L=10u
+.model nch NMOS (LEVEL=1 VTO=0.8 KP=100u LAMBDA=0.02
++ CGSO=20n CGDO=5n CGBO=10n CBD=2p PB=0.8 MJ=0.5)
+.ac DEC 5 1k 100meg
+.end

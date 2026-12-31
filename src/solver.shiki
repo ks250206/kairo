@@ -1,3 +1,4 @@
+import charge as ch
 import std.linalg as la
 
 /// Main path a to b. For transistors these are D/S or C/E.
@@ -10,43 +11,118 @@ pub struct Part {
   control: Int,
   bulk: Int,
   params: Array[F64],
+  pub links: Array[ch.Link],
 }
 
 pub fn resistor(a: Int, b: Int, ohm: F64) -> Part {
-  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "R", a: a, b: b, value: ohm }
+  Part { links: [], control: 0, bulk: 0, params: [], thermal: 0.0, kind: "R", a: a, b: b, value: ohm }
 }
 
 pub fn capacitor(a: Int, b: Int, farad: F64) -> Part {
-  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "C", a: a, b: b, value: farad }
+  Part { links: [], control: 0, bulk: 0, params: [], thermal: 0.0, kind: "C", a: a, b: b, value: farad }
 }
 
 pub fn inductor(a: Int, b: Int, henry: F64) -> Part {
-  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "L", a: a, b: b, value: henry }
+  Part { links: [], control: 0, bulk: 0, params: [], thermal: 0.0, kind: "L", a: a, b: b, value: henry }
 }
 
 pub fn voltage(a: Int, b: Int, volts: F64) -> Part {
-  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "V", a: a, b: b, value: volts }
+  Part { links: [], control: 0, bulk: 0, params: [], thermal: 0.0, kind: "V", a: a, b: b, value: volts }
 }
 
 pub fn current(a: Int, b: Int, amps: F64) -> Part {
-  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "I", a: a, b: b, value: amps }
+  Part { links: [], control: 0, bulk: 0, params: [], thermal: 0.0, kind: "I", a: a, b: b, value: amps }
 }
 
 /// Shockley diode, anode first, at 27 degrees Celsius (300.15 K).
 pub fn diode(a: Int, b: Int, saturation: F64, ideality: F64) -> Part {
-  Part { control: 0, bulk: 0, params: [], kind: "D", a: a, b: b, value: saturation, thermal: 0.025864925786 * ideality }
+  Part { links: [], control: 0, bulk: 0, params: [], kind: "D", a: a, b: b, value: saturation, thermal: 0.025864925786 * ideality }
 }
 
 /// Level 1 channel. beta = KP * W/L. VTO is signed (normally negative for PMOS).
 pub fn mosfet(d: Int, g: Int, s: Int, bulk: Int, pmos: Bool, vto: F64, beta: F64, lambda: F64, gamma: F64, phi: F64) -> Part {
   let sign = if pmos { -1.0 } else { 1.0 }
-  Part { kind: "M", a: d, b: s, control: g, bulk: bulk, value: beta, thermal: 0.0, params: [sign, sign * vto, lambda, gamma, phi] }
+
+  let mut links: Array[ch.Link] = []
+  if bulk != d { links = links.push(junction(bulk, d, sign, -1.0, 1e-14, 0.0, 0.0, 0.8, 0.5, 0.5)) }
+  if bulk != s { links = links.push(junction(bulk, s, sign, 0.0, 1e-14, 0.0, 0.0, 0.8, 0.5, 0.5)) }
+  Part { links: links, kind: "M", a: d, b: s, control: g, bulk: bulk, value: beta, thermal: 0.0, params: [sign, sign * vto, lambda, gamma, phi] }
 }
 
 /// Ebers-Moll transistor. Use zero Early voltage to disable base-width modulation.
 pub fn bjt(c: Int, b: Int, e: Int, pnp: Bool, saturation: F64, bf: F64, br: F64, vaf: F64) -> Part {
   let sign = if pnp { -1.0 } else { 1.0 }
-  Part { kind: "Q", a: c, b: e, control: b, bulk: 0, value: saturation, thermal: 0.025864925786, params: [sign, bf, br, vaf] }
+  Part { links: [], kind: "Q", a: c, b: e, control: b, bulk: 0, value: saturation, thermal: 0.025864925786, params: [sign, bf, br, vaf] }
+}
+
+fn attach(e: Part, links: Array[ch.Link]) -> Result[Part, String] {
+  let mut active: Array[ch.Link] = []
+  for t in links {
+    for x in [t.saturation, t.cap, t.potential, t.grade, t.fc, t.emission, t.diffusion] {
+      if !x.is_finite() || x < 0.0 {
+        return Err("invalid junction or charge parameter")
+      }
+    }
+    if t.potential == 0.0 || t.emission == 0.0 || t.grade >= 1.0 || t.fc >= 1.0 {
+      return Err("expected positive junction potential and 0 <= grading, FC < 1")
+    }
+    if t.a != t.b && (t.saturation > 0.0 || ch.stored(t)) { active = active.push(t) }
+  }
+  Ok(Part { kind: e.kind, a: e.a, b: e.b, control: e.control, bulk: e.bulk, value: e.value, thermal: e.thermal, params: e.params, links: active })
+}
+
+fn junction(a: Int, b: Int, sign: F64, drain: F64, sat: F64, diffusion: F64, cap: F64, potential: F64, grade: F64, fc: F64) -> ch.Link {
+  ch.Link { a: a, b: b, sign: sign, drain: drain, saturation: sat, emission: 0.025864925786, diffusion: diffusion, cap: cap, potential: potential, grade: grade, fc: fc }
+}
+
+fn overlap(a: Int, b: Int, drain: F64, cap: F64) -> ch.Link {
+  junction(a, b, 1.0, drain, 0.0, 0.0, cap, 1.0, 0.0, 0.0)
+}
+
+/// Replace MOS bulk junctions and overlaps. All capacitances are absolute F.
+pub fn mos_parasitics(e: Part, saturation: F64, cgs: F64, cgd: F64, cgb: F64, cbd: F64, cbs: F64, pb: F64, mj: F64, fc: F64) -> Result[Part, String] {
+  if e.kind != "M" {
+    return Err("expected MOSFET")
+  }
+  let sign = e.params[0]
+  return attach(e, [
+    junction(e.bulk, e.a, sign, -1.0, saturation, 0.0, cbd, pb, mj, fc),
+    junction(e.bulk, e.b, sign, 0.0, saturation, 0.0, cbs, pb, mj, fc),
+    overlap(e.control, e.b, 0.0, cgs), overlap(e.control, e.a, -1.0, cgd), overlap(e.control, e.bulk, 0.0, cgb)
+  ])
+}
+
+/// Add drain and source junction sidewall capacitances in F.
+pub fn mos_sidewalls(e: Part, drain: F64, source: F64, pb: F64, mjsw: F64, fc: F64) -> Result[Part, String] {
+  if e.kind != "M" {
+    return Err("expected MOSFET")
+  }
+  let d = junction(e.bulk, e.a, e.params[0], -1.0, 0.0, 0.0, drain, pb, mjsw, fc)
+  let s = junction(e.bulk, e.b, e.params[0], 0.0, 0.0, 0.0, source, pb, mjsw, fc)
+  attach(e, e.links.push(d).push(s))
+}
+
+/// Use the same diffusion and depletion law for a standalone diode.
+pub fn diode_storage(e: Part, tt: F64, cjo: F64, vj: F64, grade: F64, fc: F64) -> Result[Part, String] {
+  if e.kind != "D" {
+    return Err("expected diode")
+  }
+  let t = ch.Link { a: e.a, b: e.b, sign: 1.0, drain: 1.0, saturation: 0.0, emission: e.thermal,
+    diffusion: tt * e.value, cap: cjo, potential: vj, grade: grade, fc: fc
+  }
+  attach(e, [t])
+}
+
+/// Replace the B-E and B-C charge laws. TF and TR are in seconds.
+pub fn bjt_storage(e: Part, tf: F64, tr: F64, cje: F64, cjc: F64, vje: F64, vjc: F64, mje: F64, mjc: F64, fc: F64) -> Result[Part, String] {
+  if e.kind != "Q" {
+    return Err("expected BJT")
+  }
+  let sign = e.params[0]
+  return attach(e, [
+    junction(e.control, e.b, sign, 0.0, 0.0, tf * e.value, cje, vje, mje, fc),
+    junction(e.control, e.a, sign, -1.0, 0.0, tr * e.value, cjc, vjc, mjc, fc)
+  ])
 }
 
 pub fn nonlinear(e: Part) -> Bool {
@@ -96,6 +172,7 @@ fn validate(parts: Array[Part]) -> Result[Int, String] {
       return Err("non-finite transistor parameter")
     }
     }
+    branches += e.links.len()
     if e.kind == "Q" {
       branches += 1
       if e.params[1] <= 0.0 || e.params[2] <= 0.0 || e.params[3] < 0.0 {
@@ -195,6 +272,20 @@ fn bipolar(e: Part, u: Bias, base: Bool) -> Law {
   let dx = if base { ef / e.thermal / bf } else { ef / e.thermal * factor }
   let dy = if base { er / e.thermal / br } else { -er / e.thermal * (factor + 1.0 / br) - (f - r) * early }
   Law { offset: e.params[0] * (current - dx * u.x - dy * u.y), gd: -dy, gm: dx + dy, gb: 0.0 }
+}
+
+// Recover total drain/collector current, including currents in internal links.
+// Each internal branch is stamped directly into KCL, adding no unknowns.
+fn terminal_currents(s: State, other: State, stamps: Array[ch.Stamp], owners: Array[Int], sign: F64) -> State {
+  let mut i = s.i
+  for j in 0..<stamps.len() {
+    let law = stamps[j]
+    if law.drain == 0.0 { continue }
+    let mut value = law.g * (s.v[law.a] - s.v[law.b]) + law.offset
+    if law.imag != 0.0 { value += sign * law.imag * (other.v[law.a] - other.v[law.b]) }
+    i[owners[j]] += law.drain * value
+  }
+  State { v: s.v, i: i }
 }
 
 // Unknowns are node potentials (excluding ground) followed by branch currents.
@@ -307,6 +398,45 @@ fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[
       }
     }
   }
+  let mut stamps: Array[ch.Stamp] = []
+  let mut owners: Array[Int] = []
+  for j in 0..<parts.len() {
+    let e = parts[j]
+    if e.links.len() == 0 { continue }
+    let u = junction[j]
+    // Express terminal potentials relative to S (MOS) or E (BJT) at the
+    // limited Newton iterate. BJT Vce = Vbe - Vbc.
+    let sign = if e.kind == "D" { 1.0 } else { e.params[0] }
+    let drain = if e.kind == "M" { u.y } else { u.x - u.y }
+    for link in e.links {
+      let first = if link.a == e.control { u.x } else { u.z }
+      let second = if link.b == e.a { drain } else if link.b == e.bulk && e.kind == "M" { u.z } else { 0.0 }
+      let voltage = if e.kind == "D" { u.x } else { sign * (first - second) }
+      let law = ch.stamp(link, voltage, prev.v, dt, omega)?
+      stamps = stamps.push(law)
+      owners = owners.push(j)
+      for block in 0..<blocks {
+        let base = block * m
+        let cross = if block == 0 { -law.imag } else { law.imag }
+        for end in 0..<2 {
+          let a = if end == 0 { law.a } else { law.b }
+          let b = if end == 0 { law.b } else { law.a }
+          if a == 0 { continue }
+          let row = (base + a - 1) * size
+          matrix[row + base + a - 1] += law.g
+          if b > 0 { matrix[row + base + b - 1] -= law.g }
+          if blocks == 2 {
+            let other = (1 - block) * m
+            matrix[row + other + a - 1] += cross
+            if b > 0 { matrix[row + other + b - 1] -= cross }
+          } else {
+            let direction = if end == 0 { 1.0 } else { -1.0 }
+            rhs[a - 1] -= direction * law.offset
+          }
+        }
+      }
+    }
+  }
   let x = la.solve(la.from_flat(size, size, matrix)?, rhs)?
   for value in x { if !value.is_finite() {
     return Err("non-finite solution")
@@ -314,7 +444,9 @@ fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[
   }
   let real = unpack(x, 0, n, parts.len())
   let imag = if blocks == 2 { unpack(x, m, n, parts.len()) } else { State { v: [], i: [] } }
-  Ok(Phasor { re: real, im: imag })
+  let re = terminal_currents(real, imag, stamps, owners, -1.0)
+  let im = if blocks == 2 { terminal_currents(imag, real, stamps, owners, 1.0) } else { imag }
+  Ok(Phasor { re: re, im: im })
 }
 
 // Newton iteration in junction voltages. Limit forward moves by the
@@ -351,7 +483,11 @@ fn operating(parts: Array[Part], prev: State, dt: F64) -> Result[State, String] 
       if e.kind == "M" {
 
         let weight = (2.0 / change.max(2.0)).min(1.0)
-        junction[j] = Bias { x: old.x + weight * (u.x - old.x), y: old.y + weight * (u.y - old.y), z: old.z + weight * (u.z - old.z) }
+        let bs = old.z + weight * (u.z - old.z)
+        let bd = bs - old.y - weight * (u.y - old.y)
+        let vbs = limited(old.z, bs, 0.025864925786)
+        let vbd = limited(old.z - old.y, bd, 0.025864925786)
+        junction[j] = Bias { x: old.x + weight * (u.x - old.x), y: vbs - vbd, z: vbs }
       } else {
         let vx = limited(old.x, u.x, e.thermal)
         let vy = limited(old.y, u.y, e.thermal)

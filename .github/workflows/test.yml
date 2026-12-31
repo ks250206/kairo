@@ -39,3 +39,4 @@ jobs:
           sudo apt-get install -y ngspice
           python3 tests/compare_ngspice.py
           python3 tests/compare_devices.py
+          python3 tests/compare_charge.py

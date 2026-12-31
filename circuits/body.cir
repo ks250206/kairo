@@ -1,0 +1,7 @@
+* Reverse conduction via the NMOS body junction with VGS = 0
+Vs in 0 0
+R1 in out 100
+M1 out 0 0 0 sw W=10u L=1u
+.model sw NMOS (VTO=1.2 KP=100u IS=1e-12)
+.dc Vs -2 2 0.1
+.end

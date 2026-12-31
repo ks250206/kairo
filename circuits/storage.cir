@@ -1,0 +1,9 @@
+* Remove base drive from a saturated transistor
+Vcc supply 0 5
+Vin in 0 PULSE(5 0 100n 5n 5n 2u 4u)
+Rb in base 10k
+Rc supply out 1k
+Q1 out base 0 sw
+.model sw NPN (IS=1e-15 BF=100 BR=1 TF=2n TR=50n CJE=10p CJC=3p)
+.tran 2n 400n
+.end

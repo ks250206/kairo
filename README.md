@@ -1,4 +1,4 @@
-# kairo（回路） v0.3.0
+# kairo（回路） v0.4.0
 
 Shiki で小規模な電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立電圧源・電流源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
 
@@ -88,7 +88,28 @@ RL out 0 1k
 - MOSFET は `M1 drain gate source bulk nch W=10u L=1u` の 4 端子です。NMOS・PMOS の Level 1 で VTO、KP、LAMBDA、GAMMA、PHI を指定できます。Shiki の `mosfet(d,g,s,bulk,pmos,vto,beta,lambda,gamma,phi)` には beta = KP × W/L を渡します。PMOS のしきい値は通常負です。
 - BJT は `Q1 collector base emitter np` の 3 端子です。NPN・PNP の Ebers–Moll モデルに IS、BF、BR、VAF を指定できます。Shiki では `bjt(c,b,e,pnp,saturation,bf,br,vaf)` を呼びます。VAF が 0 ならアーリー効果は無効です。
 - `.subckt 名前 端子... params: r=1k` から `.ends` までを定義し、`X1 節点... 名前 r=2k` で呼び出します。内部の `{r}` は指定値に置換されます。内部節点、素子、ローカルモデルはインスタンスごとに独立します。定義はトップレベルに置きます。呼び出しは最大 24 階層、展開時の文と呼び出しは合計 4096 件までです。
-- トランジスタは静的なモデルです。MOS のボディダイオード、素子内部の寄生容量、BJT の電荷蓄積は含みません。外付けの容量は過渡・交流解析に反映されます。
+
+### 半導体内部の電荷とスイッチング
+
+[波形を比較する日本語ガイド](https://ks250206.github.io/kairo/charge.html)
+
+| 回路ファイル | 調べられること |
+| --- | --- |
+| [body.cir](circuits/body.cir) | ゲートをオフにした NMOS のボディダイオード電流 |
+| [parasitics.cir](circuits/parasitics.cir) | ゲートの重なり容量、バルク接合容量と交流利得 |
+| [bandwidth.cir](circuits/bandwidth.cir) | 外付け容量を使わない NPN 増幅器の周波数応答 |
+| [storage.cir](circuits/storage.cir) | 飽和した NPN のベース駆動を切った後の出力電圧 |
+
+```sh
+./kairo circuits/body.cir > body.csv
+./kairo circuits/parasitics.cir > parasitics.csv
+./kairo --rtol 1e-5 circuits/storage.cir > storage.csv
+```
+
+- MOSFET にはバルクと D、S の間の PN 接合が入ります。IS の既定値は 1e-14 A です。端子が同一節点なら接合を省きます。ゲートの重なり容量は CGSO・CGDO に幅 W、CGBO に長さ L を掛けた値です。接合容量は CBD・CBS または CJ × AD・AS、側壁は CJSW × PD・PS で指定します。電圧依存性は PB、MJ、MJSW、FC で指定します。
+- BJT の TF と TR は順方向・逆方向の走行時間（秒）です。BE、BC の拡散電荷に加えて CJE・CJC、VJE・VJC、MJE・MJC、FC で空乏層容量を設定できます。単体ダイオードは TT、CJO、VJ、M、FC に対応します。容量と走行時間は既定で 0 です。
+- Shiki では `mos_parasitics`、`mos_sidewalls`、`bjt_storage`、`diode_storage` に既存の部品と数値を渡します。容量はすべて F 単位です。内部の電荷は過渡解析では時間差分、交流解析では直流動作点での微分容量として扱います。端子電流には変位電流も含まれます。
+- モデルは 27 °C 固定です。MOS の反転層電荷の分配、ボディダイオードの逆回復・降伏、BJT の高注入効果や電流依存の走行時間は含みません。
 
 ## 自分のプロジェクトで使う
 
@@ -120,13 +141,13 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ## 計算方法と制約
 
-[ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組み、標準の `std.linalg.solve` で解きます。接地以外の節点数、部品数、BJT 数の合計を N とすると、密行列のサイズは直流・過渡で N × N、交流で 2N × 2N です。ダイオードは 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。接合容量、降伏、直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
+[ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組み、標準の `std.linalg.solve` で解きます。接地以外の節点数、部品数、BJT 数の合計を N とすると、密行列のサイズは直流・過渡で N × N、交流で 2N × 2N です。ダイオードは 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。降伏と直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
 
 解析関数は `Result` を返します。エラーが出たら接地、節点の欠番、理想電圧源の並列接続、直流でコンデンサにより孤立する節点を確認してください。[テスト](src/solver_test.shiki) には電力収支、直列 RLC 共振、充放電、特異な回路などの例があります。
 
 ## 自動刻みと精度検証
 
-[過渡解析](src/transient.shiki) は 1 ステップと 2 半ステップの差から、コンデンサ電圧とコイル電流の局所誤差を推定します。相対許容値は既定で 0.001、絶対許容値は 1 µV と 1 nA です。許容値は最終結果の誤差上限を保証するものではありません。全出力をメモリに保持し、過渡解析は棄却を含む 20 万回の試行で停止します。
+[過渡解析](src/transient.shiki) は 1 ステップと 2 半ステップの差から、コンデンサ電圧、コイル電流、素子内部の電荷の局所誤差を推定します。相対許容値は既定で 0.001、電圧・電流の絶対許容値は 1 µV と 1 nA です。内部電荷には 1e-18 C と微分容量 × 1 µV の和を使います。許容値は最終結果の誤差上限を保証するものではありません。全出力をメモリに保持し、過渡解析は棄却を含む 20 万回の試行で停止します。
 
 [半波整流回路](circuits/rectifier.cir) を ngspice 44.2 と比較しました。0〜40 ms の 401 点で V(out) の最大絶対差は既定で 5.82 mV、相対許容値 1e-5 で 1.44 mV でした。[波形と比較条件](https://ks250206.github.io/kairo/spice.html)
 
@@ -135,4 +156,5 @@ sh tests/cli.sh
 # 次の比較だけ Python 3 と ngspice を使用
 python3 tests/compare_ngspice.py
 python3 tests/compare_devices.py
+python3 tests/compare_charge.py
 ```

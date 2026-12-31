@@ -69,8 +69,12 @@ fn parameters(w: Array[String], first: Int, allowed: Array[String], line: Int) -
       return Err(location(line) + "unsupported or repeated parameter " + key)
     }
     let x = number(w[j + 1], line)?
-    if key != "vto" && (x < 0.0 || (x == 0.0 && key != "lambda" && key != "gamma" && key != "vaf")) {
+    let positive = ["level", "is", "n", "kp", "phi", "w", "l", "bf", "br", "pb", "vje", "vjc", "vj"]
+    if key != "vto" && (x < 0.0 || (x == 0.0 && find(positive, key) >= 0)) {
       return Err(location(line) + "invalid " + key)
+    }
+    if find(["fc", "mj", "mje", "mjc", "mjsw", "m"], key) >= 0 && x >= 1.0 {
+      return Err(location(line) + "expected " + key + " below 1")
     }
     if key == "level" && x != 1.0 {
       return Err(location(line) + "only MOS level 1 is supported")
@@ -86,9 +90,9 @@ fn model(w: Array[String], line: Int) -> Result[Model, String] {
     return Err(location(line) + "expected .model name type")
   }
   let kind = w[2]
-  let mut allowed = ["is", "n"]
-  if kind == "nmos" || kind == "pmos" { allowed = ["level", "kp", "vto", "lambda", "gamma", "phi"] }
-  else if kind == "npn" || kind == "pnp" { allowed = ["is", "bf", "br", "vaf"] }
+  let mut allowed = ["is", "n", "cjo", "tt", "vj", "m", "fc"]
+  if kind == "nmos" || kind == "pmos" { allowed = ["level", "kp", "vto", "lambda", "gamma", "phi", "is", "cgso", "cgdo", "cgbo", "cbd", "cbs", "cj", "pb", "mj", "fc", "cjsw", "mjsw"] }
+  else if kind == "npn" || kind == "pnp" { allowed = ["is", "bf", "br", "vaf", "tf", "tr", "cje", "cjc", "vje", "vjc", "mje", "mjc", "fc"] }
   else if kind != "d" {
     return Err(location(line) + "unknown model type " + kind)
   }
@@ -102,16 +106,31 @@ fn semiconductor(w: Array[String], pins: Array[Int], models: Array[Model], line:
     if m.name != name { continue }
     let p = m.values
     if kind == "d" && m.kind == "d" && w.len() == 4 {
-      return Ok(k.diode(pins[0], pins[1], p.get("is").unwrap_or(1e-14), p.get("n").unwrap_or(1.0)))
+      let d = k.diode(pins[0], pins[1], p.get("is").unwrap_or(1e-14), p.get("n").unwrap_or(1.0))
+      return k.diode_storage(d, p.get("tt").unwrap_or(0.0), p.get("cjo").unwrap_or(0.0), p.get("vj").unwrap_or(1.0), p.get("m").unwrap_or(0.5), p.get("fc").unwrap_or(0.5))
     }
     if kind == "q" && (m.kind == "npn" || m.kind == "pnp") && w.len() == 5 {
-      return Ok(k.bjt(pins[0], pins[1], pins[2], m.kind == "pnp", p.get("is").unwrap_or(1e-16), p.get("bf").unwrap_or(100.0), p.get("br").unwrap_or(1.0), p.get("vaf").unwrap_or(0.0)))
+      let e = k.bjt(pins[0], pins[1], pins[2], m.kind == "pnp", p.get("is").unwrap_or(1e-16), p.get("bf").unwrap_or(100.0), p.get("br").unwrap_or(1.0), p.get("vaf").unwrap_or(0.0))
+      return k.bjt_storage(e, p.get("tf").unwrap_or(0.0), p.get("tr").unwrap_or(0.0),
+        p.get("cje").unwrap_or(0.0), p.get("cjc").unwrap_or(0.0), p.get("vje").unwrap_or(0.75), p.get("vjc").unwrap_or(0.75),
+        p.get("mje").unwrap_or(0.33), p.get("mjc").unwrap_or(0.33), p.get("fc").unwrap_or(0.5))
     }
     if kind == "m" && (m.kind == "nmos" || m.kind == "pmos") {
-      let geometry = parameters(w, 6, ["w", "l"], line)?
-      let ratio = geometry.get("w").unwrap_or(1e-4) / geometry.get("l").unwrap_or(1e-4)
+      let geometry = parameters(w, 6, ["w", "l", "ad", "as", "pd", "ps"], line)?
+      let width = geometry.get("w").unwrap_or(1e-4)
+      let length = geometry.get("l").unwrap_or(1e-4)
+      let ratio = width / length
       let beta = p.get("kp").unwrap_or(2e-5) * ratio
-      return Ok(k.mosfet(pins[0], pins[1], pins[2], pins[3], m.kind == "pmos", p.get("vto").unwrap_or(0.0), beta, p.get("lambda").unwrap_or(0.0), p.get("gamma").unwrap_or(0.0), p.get("phi").unwrap_or(0.6)))
+      let e = k.mosfet(pins[0], pins[1], pins[2], pins[3], m.kind == "pmos", p.get("vto").unwrap_or(0.0), beta, p.get("lambda").unwrap_or(0.0), p.get("gamma").unwrap_or(0.0), p.get("phi").unwrap_or(0.6))
+      let cj = p.get("cj").unwrap_or(0.0)
+      let cbd = p.get("cbd").unwrap_or(cj * geometry.get("ad").unwrap_or(0.0))
+      let cbs = p.get("cbs").unwrap_or(cj * geometry.get("as").unwrap_or(0.0))
+      let device = k.mos_parasitics(e, p.get("is").unwrap_or(1e-14),
+        width * p.get("cgso").unwrap_or(0.0), width * p.get("cgdo").unwrap_or(0.0), length * p.get("cgbo").unwrap_or(0.0),
+        cbd, cbs, p.get("pb").unwrap_or(0.8), p.get("mj").unwrap_or(0.5), p.get("fc").unwrap_or(0.5))?
+      let side = p.get("cjsw").unwrap_or(0.0)
+      return k.mos_sidewalls(device, side * geometry.get("pd").unwrap_or(0.0), side * geometry.get("ps").unwrap_or(0.0),
+        p.get("pb").unwrap_or(0.8), p.get("mjsw").unwrap_or(0.33), p.get("fc").unwrap_or(0.5))
     }
     return Err(location(line) + "model mismatch or unsupported instance parameters on " + w[0])
   }
