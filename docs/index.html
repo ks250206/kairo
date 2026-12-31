@@ -14,9 +14,9 @@
 <a href="#start">導入</a><a href="spice.html">SPICE・CLI</a><a href="#api">API</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
 </nav></header>
 <main id="top">
-<div class="intro"><small>SHIKI LIBRARY　 /　 v0.2.0</small>
+<div class="intro"><small>SHIKI LIBRARY　 /　 v0.3.0</small>
 <h1>Shiki で電子回路を解く</h1>
-<p>kairo は、電子回路の電圧と電流を求める Shiki ライブラリです。<br>まずは抵抗とコンデンサの値を変えて、充電の速さを比べてみましょう。</p><a class="jump" href="spice.html">SPICE ファイルで半波整流回路を解析する →</a></div>
+<p>kairo は、電子回路の電圧と電流を求める Shiki ライブラリです。<br>まずは抵抗とコンデンサの値を変えて、充電の速さを比べてみましょう。</p><a class="jump" href="devices.html">MOSFET・BJT・サブ回路のガイド →</a><br><a class="jump" href="spice.html">SPICE ファイルで半波整流回路を解析する →</a></div>
 <section class="lab" aria-label="RC 充電シミュレーター">
 <div class="controls">
 <div class="heading"><h2>RC 直列回路</h2><button id="reset">初期値に戻す</button></div>
@@ -105,21 +105,22 @@ fn main() -&gt; Result[Unit, String] effects { Console } {
 </section>
 <section id="api">
 <small>03　 /　 REFERENCE</small><h2>API 一覧</h2>
-<p>部品の端子 <code>a, b</code> は異なる非負の Int で指定し、節点は 0 から欠番なく振ります。部品値は有限な F64 です。電圧の向きは V(a) − V(b)、電流の正方向は a → b です。</p>
+<p>部品の端子 <code>a, b</code> は異なる非負の Int で指定し、節点は 0 から欠番なく振ります。部品値は有限な F64 です。電圧の向きは V(a) − V(b)、2 端子素子の電流の正方向は a → b です。トランジスタの電流はドレインまたはコレクタへの流入が正です。</p>
 <table><thead><tr><th>部品 → Part</th><th>値と単位</th></tr></thead><tbody>
 <tr><td>resistor(a, b, ohm)</td><td>抵抗 Ω、正の値</td></tr>
 <tr><td>capacitor(a, b, farad)</td><td>静電容量 F、正の値</td></tr>
 <tr><td>inductor(a, b, henry)</td><td>インダクタンス H、正の値</td></tr>
 <tr><td>voltage(a, b, volts)</td><td>独立電圧源 V</td></tr>
 <tr><td>current(a, b, amps)</td><td>独立電流源 A</td></tr>
-<tr><td>diode(a, b, saturation, ideality)</td><td>飽和電流 A と理想係数、共に正の値。a はアノード</td></tr></tbody></table>
+<tr><td>diode(a, b, saturation, ideality)</td><td>飽和電流 A と理想係数、共に正の値。a はアノード</td></tr><tr><td>mosfet(d, g, s, bulk, pmos, vto, beta, lambda, gamma, phi)</td><td>Level 1。beta = KP × W/L。pmos は Bool</td></tr>
+<tr><td>bjt(c, b, e, pnp, saturation, bf, br, vaf)</td><td>飽和電流 A、順・逆方向電流増幅率、アーリー電圧 V。pnp は Bool</td></tr></tbody></table>
 <p>以下の関数は部品配列 <code>parts: Array[Part]</code> を受け取り、<code>Result</code> を返します。成功時の <code>State</code> は節点番号順の電圧 <code>v</code> と部品順の電流 <code>i</code> を持ちます。配列はどちらも 0 始まりです。</p>
 <dl>
 <dt>dc(parts) → State</dt><dd>直流動作点。コンデンサは開放、コイルは短絡です。</dd>
 <dt>zero(parts) → State</dt><dd>全電圧・全電流がゼロの初期状態を作ります。接続の可解性は解析時に判定します。</dd>
 <dt>step(parts, previous, seconds) → State</dt><dd>後退オイラー法で正の時間幅（秒）だけ進めます。前の State からコンデンサの端子間電圧とコイル電流を引き継ぎます。配線と部品順を固定し、電源はステップ終端の値を指定します。</dd>
 <dt>ac(parts, hz) → Phasor</dt><dd>線形回路を正の周波数（Hz）で正弦波定常応答を計算します。電源値は実数、時間依存は exp(+jωt) です。実部 re と虚部 im はそれぞれ State です。</dd>
-<dt>small_signal(parts, bias, imaginary, hz) → Phasor</dt><dd>ダイオードを含む回路に使えます。bias は dc で求めた動作点です。電源の交流振幅の実部を parts に、虚部を部品順の配列 imaginary に指定します。受動素子の虚部には 0 を渡します。</dd>
+<dt>small_signal(parts, bias, imaginary, hz) → Phasor</dt><dd>ダイオードやトランジスタを含む回路に使えます。bias は dc で求めた動作点です。電源の交流振幅の実部を parts に、虚部を部品順の配列 imaginary に指定します。受動素子の虚部には 0 を渡します。</dd>
 <dt>with_source(part, value) → Part</dt><dd>独立電源の接続と種類を保ったまま電源値を変更します。</dd>
 <dt>drive(index, wave) → Drive</dt><dd>部品番号と波形のパラメータ配列を指定します。3 要素なら SIN、7 要素なら PULSE です。</dd>
 <dt>transient(parts, drives, initial, interval, stop, rtol) → Trace</dt><dd>指定した初期状態から時間刻みを調整して積分します。times と states に出力時刻と状態、accepted と rejected に採用・棄却回数が入ります。</dd>

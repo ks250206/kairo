@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kairo（回路）｜MOSFET・BJT・サブ回路</title>
+<meta name="description" content="純 Shiki の電子回路シミュレーションライブラリ kairo。CMOS インバータの伝達特性を調べ、トランジスタをサブ回路にまとめます。">
+<link rel="stylesheet" href="style.css">
+<script defer src="devices.js"></script>
+</head>
+<body>
+<header><nav>
+<a class="logo" href="./"><svg width="36" height="32" viewBox="0 0 36 32" aria-hidden="true"><path d="M0 17H7L12 5L19 27L25 11L29 17H36" stroke="currentColor" stroke-width="3" fill="none"/></svg>kairo</a>
+<a href="#bjt">BJT</a><a href="#sub">サブ回路</a><a href="./#api">API</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
+</nav></header>
+<main id="top">
+
+<div class="intro"><small>DEVICE MODELS　 /　 KAIRO v0.3.0</small>
+<h1>トランジスタとサブ回路</h1>
+<p>NMOS と PMOS を 1 個ずつ使ってインバータを作り、2 段つないでみましょう。<br>入力を 0 V から 3.3 V まで上げると、1 段目の電圧は下がり、2 段目は上がります。</p></div>
+<section class="scope" aria-label="CMOS バッファの直流伝達特性">
+<h2>CMOS バッファの伝達特性</h2>
+<div id="keys"><span>2 段目 out</span><span>1 段目 xbuf.mid</span></div>
+<svg id="chart" viewBox="0 0 760 302" role="img" aria-label="横軸は入力電圧、縦軸は各段の電圧。1.65 V の付近で出力が切り替わる"></svg>
+<label for="input">入力電圧を選択 <output id="reading"></output></label>
+<input id="input" type="range" min="0" max="66" value="32" disabled>
+<div class="metrics" id="measurements" aria-live="polite"></div>
+</section>
+<p class="note">kairo が計算した 67 点を直線でつないでいます。入力を 1.60 V、1.65 V、1.70 V と動かすと、切り替わりの急さを確認できます。<a href="cmos.csv" download>計算結果を CSV で保存</a></p>
+<article>
+<section id="mos"><small>01　 /　 MOSFET</small><h2>CMOS インバータを組む</h2>
+<p><a href="./#start">Shiki と kairo を準備</a>したら、リポジトリのルートで次のコマンドを実行します。<a href="spice.html">CLI の使い方</a>も参照してください。</p>
+<pre><code>./kairo circuits/cmos.cir &gt; cmos.csv</code></pre>
+<p>次の回路では、<code>inv</code> がインバータ 1 段分です。入力が低いと PMOS が出力を電源電圧まで引き上げ、高いと NMOS が接地電位まで引き下げます。PMOS の KP は NMOS の半分なので、幅 W を 2 倍にして駆動力をそろえています。</p>
+<pre><code>* Two cascaded CMOS inverters
+Vdd supply 0 3.3
+Vin in 0 0
+Xbuf in out supply buffer
+.subckt buffer a y p
+Xfirst a mid p inv
+Xsecond mid y p inv
+.ends buffer
+.subckt inv a y p
+.model nch NMOS (LEVEL=1 VTO=0.6 KP=100u LAMBDA=0.04)
+.model pch PMOS (LEVEL=1 VTO=-0.6 KP=50u LAMBDA=0.04)
+Mn y a 0 0 nch W=5u L=1u
+Mp y a p p pch W=10u L=1u
+.ends inv
+.dc Vin 0 3.3 0.05
+.end</code></pre>
+<h3>M の端子順とモデル</h3>
+<p>ドレイン、ゲート、ソース、バルク、モデル名の順です。<code>I(xbuf.xfirst.mn)</code> は 1 段目 NMOS のドレインに流れ込む電流です。PMOS では通常、電流はソースからドレインへ向かうので負になります。</p>
+<table><thead><tr><th>パラメータ</th><th>意味</th><th>既定値</th></tr></thead><tbody>
+<tr><td>VTO</td><td>しきい値。通常 PMOS は負</td><td>0 V</td></tr>
+<tr><td>KP</td><td>トランスコンダクタンス係数</td><td>20 µA/V²</td></tr>
+<tr><td>W / L</td><td>素子ごとの幅と長さ</td><td>各 100 µm</td></tr>
+<tr><td>LAMBDA</td><td>チャネル長変調係数</td><td>0 V⁻¹</td></tr>
+<tr><td>GAMMA / PHI</td><td>基板効果係数と表面電位</td><td>0 / 0.6 V</td></tr>
+</tbody></table>
+<p>Level 1 の遮断・線形・飽和領域と、ソースとドレインが反転した場合を扱います。ボディダイオード、ゲート電流、寄生容量は含みません。理想的な対称回路で LAMBDA を 0 にすると、両素子が飽和する点で出力電圧が一意に定まらないことがあります。</p>
+</section>
+<section id="bjt"><small>02　 /　 BJT</small><h2>エミッタ接地増幅器の利得を求める</h2>
+<p>Q の端子はコレクタ、ベース、エミッタの順です。<code>Vin</code> の直流 1 V で動作点を求め、この点で線形化して交流解析します。交流入力は 1 V なので、<code>V(out)_mag</code> がそのまま電圧利得の大きさです。</p>
+<pre><code>* Common-emitter amplifier with base bias
+Vcc supply 0 5
+Vin in 0 DC 1 AC 1
+Rb in base 47k
+Rc supply out 2k
+Q1 out base 0 small
+.model small NPN (IS=1e-15 BF=100 BR=2 VAF=80)
+Cl out 0 10n
+.ac dec 5 10 1meg
+.end</code></pre>
+<pre><code>./kairo circuits/bjt.cir &gt; gain.csv
+./kairo circuits/pnp.cir &gt; pnp.csv
+./kairo circuits/switch.cir &gt; transient.csv</code></pre>
+<p>10 Hz では利得の大きさが約 4.00、位相が約 179.93° です。外付けの 10 nF の影響で、1 MHz では約 0.0323 まで利得が低下します。</p>
+<p>NPN と PNP は 27 °C の Ebers–Moll モデルです。飽和電流 IS の既定値は 1e-16 A、順方向電流増幅率 BF は 100、逆方向 BR は 1 です。VAF はアーリー電圧で、0 または省略時はアーリー効果を無効にします。ベース電流は内部で解き、CSV の <code>I(q1)</code> にはコレクタ流入電流を出します。電荷蓄積と内部容量は含みません。</p>
+</section>
+<section id="sub"><small>03　 /　 SUBCIRCUITS</small><h2>同じ回路を異なる値で再利用する</h2>
+<p><code>.subckt</code> と <code>.ends</code> で回路を定義し、X で呼び出します。端子は定義と同じ順に渡します。次の分圧器では上側の抵抗だけを変更して、6 V から 3 V と 2 V を取り出します。</p>
+<pre><code>* Independent instances with default and overridden values
+V1 supply 0 6
+X1 supply half 0 divider
+X2 supply third 0 divider top=2k
+.subckt divider p out n params: top=1k bottom=1k
+Ra p tap {top}
+Rb tap n {bottom}
+Rs tap out 1
+.ends divider
+.op
+.end</code></pre>
+<pre><code>./kairo circuits/dividers.cir</code></pre>
+<p><code>V(half)</code> は 3 V、<code>V(third)</code> は 2 V です。内部節点 tap は <code>x1.tap</code> と <code>x2.tap</code> に分かれます。内部のモデル名も呼び出しごとに分かれ、同名のグローバルモデルがある場合は内部の定義が優先されます。</p>
+<p>定義はファイルのトップレベルに置きます。定義より前からの呼び出し、定義内の X 呼び出し、既定値の上書き、<code>{名前}</code> による単一の値の受け渡しに対応します。式の評価、再帰、.include には対応していません。呼び出しは最大 24 階層、展開時の文と呼び出しは合計 4096 件までです。</p>
+</section>
+<section><small>04　 /　 SHIKI</small><h2>Shiki で直接組み立てる</h2>
+<pre><code>import kairo as k
+
+fn main() -&gt; Result[Unit, String] effects { Console } {
+  let m = k.mosfet(3, 2, 0, 0, false, 1.0, 0.002, 0.0, 0.0, 0.6)
+  let parts = [k.voltage(1, 0, 5.0), k.voltage(2, 0, 2.0), k.resistor(1, 3, 1000.0), m]
+  println(k.dc(parts)?.v[3]) // 4 V
+  let q = k.bjt(1, 2, 0, false, 1e-15, 100.0, 2.0, 0.0)
+  let stage = [k.voltage(1, 0, 5.0), k.current(0, 2, 1e-5), q]
+  println(k.dc(stage)?.i[2]) // 約 1 mA
+  Ok(())
+}</code></pre>
+<p>mosfet は第 5 引数が true なら PMOS、第 7 引数は KP × W/L です。bjt は第 4 引数が true なら PNP です。非線形回路の交流解析には <a href="./#api">small_signal</a> を使います。</p>
+<h3>ngspice との比較</h3>
+<p>ngspice 44.2 と同じ入力点で出力電圧を比較しました。交流は複素電圧の差の絶対値です。数値はこの例題での比較結果です。</p>
+<table><thead><tr><th>回路</th><th>点数</th><th>最大絶対差</th></tr></thead><tbody>
+<tr><td>NMOS</td><td>51</td><td>10.02 nV</td></tr>
+<tr><td>CMOS 2 段</td><td>67</td><td>4.01 nV</td></tr>
+<tr><td>PNP</td><td>51</td><td>2.76 µV</td></tr>
+<tr><td>NPN 増幅器</td><td>26</td><td>0.461 µV</td></tr>
+</tbody></table>
+<p>Python 3 と ngspice を用意し、<code>python3 tests/compare_devices.py</code> で再現できます。回帰テストの許容差は MOS 回路で 1 µV、BJT 回路で 10 µV です。</p></section>
+</article></main><footer><a href="./">← kairo ガイド</a><a href="https://github.com/ks250206/kairo/tree/main/circuits">回路ファイル一覧 ↗</a></footer></body></html>
