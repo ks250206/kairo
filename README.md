@@ -1,4 +1,4 @@
-# kairo（回路） v0.7.0（開発版）
+# kairo（回路） v0.7.0
 
 Shiki で電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立源、従属源、式で定義する電源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
 
@@ -54,7 +54,7 @@ Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウ
 
 ## Linux x86-64 向けネイティブ CLI
 
-[GitHub Actions](https://github.com/ks250206/kairo/actions/workflows/test.yml) で成功したビルドの Artifacts から `kairo-linux-x86_64` をダウンロードし、ZIP を展開してください。中のアーカイブには AOT コンパイルした解析エンジン、シェル起動スクリプト、回路例が含まれます。標準の解析には Shiki のインストールは不要です。
+[GitHub Releases](https://github.com/ks250206/kairo/releases/tag/v0.7.0) から .tar.gz と .sha256 をダウンロードしてください。アーカイブには AOT コンパイルした解析エンジン、シェル起動スクリプト、回路例が含まれます。標準の解析には Shiki のインストールは不要です。
 
 ```sh
 sha256sum -c kairo-0.7.0-linux-x86_64.tar.gz.sha256
