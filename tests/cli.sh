@@ -32,3 +32,15 @@ grep -q 'recursive .include' "$tmp/error"
 printf '.include ../outside.inc\n' > "$tmp/common.inc"
 if ./kairo "$tmp/primary.cir" > "$tmp/recur" 2>"$tmp/error"; then exit 1; fi
 grep -q 'leaves circuit root' "$tmp/error"
+
+# Fail if any standard export delegates to the optional Python adapter.
+printf '#!/bin/sh\nexit 1\n' > "$tmp/python3"
+chmod +x "$tmp/python3"
+PATH="$tmp:$PATH"
+./kairo --engine shiki --format json circuits/advanced/leadlag.cir > "$tmp/pz"
+grep -q '"pole"' "$tmp/pz"
+grep -q '"zero"' "$tmp/pz"
+./kairo --engine=shiki --format=raw circuits/filter.cir > "$tmp/raw"
+grep -q '^Flags: complex' "$tmp/raw"
+./kairo --format svg --trace 'V(out)_mag' circuits/filter.cir > "$tmp/svg"
+grep -q '<polyline' "$tmp/svg"

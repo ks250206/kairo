@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
-const defaults = {R:'1k', C:'1u', L:'1m', V:'5', I:'1m', D:'diode', G:'0'};
+const defaults = {R:'1k', C:'1u', L:'1m', V:'5', I:'1m', D:'diode', G:'0', M:'nmos', Q:'npn', A:'100k'};
 const signs = {
   R:'M-60 0H-34L-27 -12L-14 12L0 -12L14 12L27 -12L34 0H60',
   C:'M-60 0H-7M-7 -22V22M7 -22V22M7 0H60',
@@ -8,11 +8,20 @@ const signs = {
   D:'M-60 0H-15V-18L15 0L-15 18V0M15 -18V18M15 0H60',
   V:'M-60 0H-24M24 0H60M-15 0H-5M-10 -5V5M10 -5V5',
   I:'M-60 0H-24M24 0H60M-12 0H12L4 -8M12 0L4 8',
+  M:'M0 -60V-21H-9M0 60V21H-9M-9 -26V-15M-9 -6V6M-9 15V26M-9 0H0V21M-17 -23V23M-60 0H-17',
+  Q:'M0 -60V-29L-15 -12M-15 12L0 29V60M-15 -23V23M-60 0H-15',
+  A:'M-32 -40V40L38 0ZM-60 -20H-32M-60 20H-32M38 0H60M-26 -16H-14M-20 -22V-10M-26 16H-14',
   G:'M0 0V12M-18 12H18M-11 19H11M-5 26H5'
 };
-let parts, wires, selected, start, drag, past = [], mode = 'diagram', worker, timer, csv, result;
+let parts, wires, selected, start, drag, past = [], future = [], mode = 'diagram', worker, timer, csv, result;
 const part = (id,x,y,angle,value) => ({id,x,y,angle,value});
+let probing=false;
+const pinNames={M:['D','G','S'],Q:['C','B','E'],A:['+','−','OUT']};
+const offsets={M:[[0,-60],[-60,0],[0,60]],Q:[[0,-60],[-60,0],[0,60]],A:[[-60,-20],[-60,20],[60,0]],G:[[0,0]]};
+const modelCards={nmos:'NMOS(VTO=1 KP=5m LAMBDA=0.01)',pmos:'PMOS(VTO=-1 KP=2m LAMBDA=0.01)',npn:'NPN(IS=1e-15 BF=120 VAF=100)',pnp:'PNP(IS=1e-15 BF=80 VAF=80)'};
 function example(which) {
+  stop();
+  setProbe(false);
   parts = [part('V1',130,168,90,'5'),part('R1',300,108,0,'1k'),
     part('C1',470,168,90,'1u'),part('G1',300,264,0,'0')];
   if (which==='divider') parts[2] = part('R2',470,168,90,'2k');
@@ -21,30 +30,57 @@ function example(which) {
   const last = parts[2].id;
   wires = [['V1:0','R1:0'],['R1:1',last+':0'],['V1:1','G1:0'],[last+':1','G1:0']];
   $('analysis').value = {rc:'.tran 25u 5m',divider:'.op',filter:'.ac dec 24 1 100k',noise:'.noise V(out) V1 dec 20 1 100k'}[which] || '.op';
-  selected='R1'; start=null; past=[];
+  selected='R1'; start=null; past=[];future=[];
+  if (which==='mos'||which==='bjt') {
+    const mos=which==='mos', q=mos?'M1':'Q1';
+    parts=[part('V1',80,180,90,'0'),part(q,330,180,0,mos?'nmos':'npn'),
+      part('V2',530,180,90,'5'),part('R1',430,70,0,'1k'),part('G1',330,280,0,'0')];
+    wires=[['V1:1','G1:0'],[q+':2','G1:0'],['V2:1','G1:0'],['R1:0',q+':0'],['R1:1','V2:0']];
+    if(mos) wires.push(['V1:0','M1:1']);
+    else {parts.push(part('R2',175,120,0,'10k'));wires.push(['V1:0','R2:0'],['R2:1','Q1:1']);}
+    $('analysis').value='.dc V1 0 5 0.05';
+    selected=q;
+  }
+  if(which==='amp') {
+    parts=[part('V1',90,180,90,'AC 1'),part('A1',290,140,0,'100k'),part('R1',510,180,90,'10k'),part('G1',290,280,0,'0')];
+    wires=[['V1:0','A1:0'],['V1:1','G1:0'],['R1:1','G1:0'],['A1:2','R1:0'],['A1:1','A1:2']];
+    $('analysis').value='.ac dec 20 10 10meg';
+    selected='A1';
+  }
   tab('diagram');
+  if(which==='line'){
+    tab('code');
+    $('deck').value='V1 src 0 PULSE(0 1 1n 0.1n 0.1n 20n 50n)\nRs src in 50\nT1 in 0 out 0 Z0=50 TD=5n\nR1 out 0 50\n.tran 50p 10n\n.end';
+  }
   if (which==='four') {
     tab('code');
     $('deck').value='B1 out 0 V={sin(2*pi*1k*time)+0.05*sin(2*pi*2k*time)}\nR1 out 0 1k\n.tran 15.625u 1m\n.four 1k v(out)\n.end';
   }
 }
 const active = () => parts.find(p => p.id===selected);
-const ports = p => p.id[0]==='G' ? [p.id+':0'] : [p.id+':0',p.id+':1'];
+const tips=p=>offsets[p.id[0]]||[[-60,0],[60,0]];
+const ports=p=>tips(p).map((_,i)=>p.id+':'+i);
 function pin(key) {
   const [id,i] = key.split(':');
   const p = parts.find(p => p.id===id);
-  const d = id[0]==='G' ? 0 : i==='0' ? -60 : 60;
-  const rad = p.angle*Math.PI/180;
-  return [p.x+Math.round(d*Math.cos(rad)),p.y+Math.round(d*Math.sin(rad))];
+  const [dx,dy]=tips(p)[i], rad=p.angle*Math.PI/180;
+  return [p.x+Math.round(dx*Math.cos(rad)-dy*Math.sin(rad)),p.y+Math.round(dx*Math.sin(rad)+dy*Math.cos(rad))];
 }
+function setProbe(on) {
+  probing=on;start=null;$('pick').setAttribute('aria-pressed',on);
+}
+$('pick').onclick=()=>{setProbe(!probing);update();};
+$('standard').onchange=()=>draw();
 function snapshot() { return JSON.stringify({parts,wires,selected,analysis:$('analysis').value}); }
 function remember() {
-  past.push(snapshot());
+  future=[];past.push(snapshot());
   if (past.length>64) past.shift();
   stale();
 }
 function stale() {
   if (worker) stop();
+  result=null;setProbe(false);
+  $('plots').hidden=$('probe').hidden=$('trace').hidden=true;
   $('status').className='';
   $('status').textContent = '変更があります。再解析してください。';
   $('csv').disabled=true;
@@ -53,8 +89,9 @@ function restore(raw) {
   const obj = JSON.parse(raw);
   const ids = new Set();
   for (const p of obj.parts) {
-    if (!/^[RCLDIGV]\d+$/.test(p.id) || ids.has(p.id) || typeof p.value!=='string' ||
+    if (!/^[RCLDIGVMQA]\d+$/.test(p.id) || ids.has(p.id) || typeof p.value!=='string' ||
       !Number.isFinite(p.x) || !Number.isFinite(p.y) || ![0,90,180,270].includes(p.angle)) throw Error('部品データが不正です');
+    if ((p.id[0]==='M'&&!['nmos','pmos'].includes(p.value)) || (p.id[0]==='Q'&&!['npn','pnp'].includes(p.value))) throw Error('モデル指定を確認してください。');
     ids.add(p.id);
   }
   const keys = new Set(obj.parts.flatMap(ports));
@@ -62,7 +99,7 @@ function restore(raw) {
   parts=obj.parts; wires=obj.wires; selected=obj.selected; start=null; $('analysis').value=obj.analysis;
   tab('diagram'); stale();
 }
-function netlist() {
+function netlist(terminals=new Map()) {
   const group = new Map(parts.flatMap(ports).map(k=>[k,k]));
   for (const [a,b] of wires) {
     const from=group.get(a), to=group.get(b);
@@ -70,6 +107,7 @@ function netlist() {
   }
   const names=new Map();
   for (const p of parts) if (p.id[0]==='G') names.set(group.get(p.id+':0'),'0');
+  const used=new Set();
   const lines=['* kairo Studio'];
   let n=0;
   for (const p of parts) {
@@ -77,41 +115,98 @@ function netlist() {
     const nodes=ports(p).map(k=>{
       const id=group.get(k);
       if (!names.has(id)) names.set(id,['in','out'][n++] || 'n'+n);
+      terminals.set(k,names.get(id));
       return names.get(id);
     });
-    lines.push([p.id,...nodes,p.value].join(' '));
+    if (p.id[0]==='M' || p.id[0]==='Q') {
+      if (p.id[0]==='M') nodes.push(nodes[2]);
+      used.add(p.value);
+      lines.push([p.id,...nodes,'studio_'+p.value].join(' '));
+    } else if (p.id[0]==='A') {
+      lines.push(['X'+p.id,...nodes,'studio_op','gain='+p.value].join(' '));
+    } else lines.push([p.id,...nodes,p.value].join(' '));
   }
+  for(const model of used) lines.push('.model studio_'+model+' '+modelCards[model]);
+  if (parts.some(p=>p.id[0]==='A')) lines.push('.subckt studio_op plus minus out params: gain=100k',
+    'Eol v 0 plus minus {gain}', 'Rdom v w 1k', 'Cdom w 0 15.9154943u', 'Ebuf y 0 w 0 1', 'Rout y out 50', '.ends studio_op');
   if (parts.some(p=>p.id[0]==='D')) lines.push('.model diode D(IS=1e-14 N=1)');
   return lines.concat($('analysis').value,'.end').join('\n');
 }
 function props() {
   $('undo').disabled=!past.length;
+  $('redo').disabled=!future.length;
   const p=active();
   $('id').textContent = p?.id || (typeof selected==='number'?'配線':'—');
+  const kind=p?.id[0], options=kind==='M'?['nmos','pmos']:kind==='Q'?['npn','pnp']:[];
+  $('polarity').hidden=!options.length;
+  $('value').hidden=!!options.length;
+  $('polarity').replaceChildren(...options.map(k=>new Option(k.toUpperCase(),k,false,k===p.value)));
   $('value').value=p?.value||'';
+  $('value').setAttribute('aria-label',kind==='A'?'開ループ利得':'部品値');
   $('value').disabled=$('rotate').disabled=!p || p.id[0]==='G';
   $('remove').disabled=!p && typeof selected!=='number';
-  $('tip').textContent=start?'接続先の端子を選択してください。背景を押すと解除します。':'部品をドラッグで移動。丸い端子を2つ選ぶと配線できます。';
+  $('tip').textContent=probing?'端子を押すと電圧、部品を押すと電流を選びます。':start?'接続先の端子を選択してください。背景を押すと解除します。':kind==='M'?'端子は D・G・S。バルクはソースに接続されます。':kind==='Q'?'端子は C・B・E。矢印はエミッタ側です。':kind==='A'?'数値は開ループ利得です。支配極 10 Hz、出力抵抗 50 Ω。':'部品をドラッグで移動。丸い端子を2つ選ぶと配線できます。';
 }
+// Rank orthogonal routes by crossings with component bodies, length and bends.
+function route(a,b,x,y,u,v) {
+  const from=[x,y], to=[u,v];
+  const choices=[[from,[x,v],to],[from,[u,y],to]];
+  const boxes=parts.filter(p=>!p.id.startsWith('G')).map(p=>{
+    const [w,h]=pinNames[p.id[0]]?[40,42]:p.angle%180?[24,38]:[38,24];
+    return [p.x-w,p.x+w,p.y-h,p.y+h];
+  });
+  for(const m of [Math.round((y+v)/2),y+60,y-60, v+80,v-80,24,310]){
+    if(m>0&&m<336) choices.push([from,[x,m],[u,m],to]);
+  }
+  for(const m of [Math.round((x+u)/2),x-60,x+60,u-60,u+60,20,580]){
+    if(m>0&&m<600) choices.push([from,[m,y],[m,v],to]);
+  }
+  let best,minimum=Infinity;
+  for(const path of choices){
+    let cost=path.length*5;
+    for(let j=1;j<path.length;j++){
+      const [l,t]=path[j-1], [r,s]=path[j];
+      if(l===r&&t===s)continue;
+      cost+=Math.abs(l-r)+Math.abs(t-s);
+      for(const [x0,x1,y0,y1] of boxes) {
+        if(Math.max(l,r)>x0&&Math.min(l,r)<x1&&Math.max(t,s)>y0&&Math.min(t,s)<y1)cost+=2000;
+      }
+      // The ground terminal is approached above or from the side.
+      if((a.startsWith('G')&&l===x&&r===x&&s>y) || (b.startsWith('G')&&l===u&&r===u&&t>v)) cost+=500;
+    }
+    if(cost<minimum){minimum=cost;best=path;}
+  }
+  return 'M'+best.map(p=>p.join(' ')).join('L');
+}
+
 function draw() {
   const paths=wires.map(([a,b],j)=>{
     const [x,y]=pin(a),[u,v]=pin(b);
-    const d=b.startsWith('G') ? 'M'+x+' '+y+'V'+v+'H'+u : 'M'+x+' '+y+'H'+u+'V'+v;
+    const d=route(a,b,x,y,u,v);
     return '<path d="'+d+'" stroke="'+(selected===j?'#c56b16':'#197e72')+'" stroke-width="3"/><path data-wire="'+j+'" d="'+d+'" stroke="transparent" stroke-width="18"/>';
   });
   const symbols=parts.map(p=>{
-    const kind=p.id[0], vertical=p.angle%180!==0;
+    const kind=p.id[0], vertical=pinNames[kind]?p.angle%180===0:p.angle%180!==0;
+    let path=signs[kind];
+    if(kind==='R' && $('standard').value==='iec')path='M-60 0H-32V-12H32V12H-32V0M32 0H60';
+    if(kind==='Q') path+=p.value==='pnp'?'M-12 16L-3 18M-12 16L-11 25':'M-3 26L-12 24M-3 26L-4 17';
+    if(kind==='M') path+=p.value==='pmos'?'M-1 0L-6 -4M-1 0L-6 4':'M-9 0L-4 -4M-9 0L-4 4';
     const mark=selected===p.id;
     const short=p.value.split('(')[0].slice(0,11);
-    const label=kind==='G'?'': '<text x="'+(vertical?34:0)+'" y="'+(vertical?-5:-28)+'" text-anchor="'+(vertical?'start':'middle')+'">'+p.id+'<tspan x="'+(vertical?34:0)+'" dy="'+(vertical?21:66)+'" style="fill:#52716b">'+esc(short)+'</tspan></text>';
+    const label=kind==='G'?'':kind==='A'?'<text text-anchor="middle" y="-48">'+p.id+' · '+esc(short)+'</text>': '<text x="'+(vertical?34:0)+'" y="'+(vertical?-5:-28)+'" text-anchor="'+(vertical?'start':'middle')+'">'+p.id+'<tspan x="'+(vertical?34:0)+'" dy="'+(vertical?21:66)+'" style="fill:#52716b">'+esc(short)+'</tspan></text>';
     return '<g data-id="'+p.id+'" transform="translate('+p.x+' '+p.y+')"><g transform="rotate('+p.angle+')">'+
       '<rect x="-49" y="-25" width="98" height="50" rx="8" fill="'+(mark?'#d9f2e8':'transparent')+'" stroke="'+(mark?'#4f9c82':'none')+'"/>'+
       '<g stroke="#163b38" stroke-width="3" fill="none" stroke-linejoin="round">'+
-      (['I','V'].includes(kind)?'<circle r="24" fill="white"/>':'')+'<path d="'+signs[kind]+'"/></g></g>'+label+'</g>';
+      (['I','V'].includes(kind)?'<circle r="24" fill="white"/>':'')+'<path d="'+path+'"/></g></g>'+label+'</g>';
   });
   const terminals=parts.flatMap(ports).map(k=>{
     const [x,y]=pin(k);
-    return '<g data-port="'+k+'"><circle cx="'+x+'" cy="'+y+'" r="13" fill="transparent"/><circle cx="'+x+'" cy="'+y+'" r="6" stroke="#007464" stroke-width="2.5" fill="'+(k===start?'#f9b344':'white')+'"/></g>';
+    const [id,idx]=k.split(':');
+    const p=parts.find(p=>p.id===id);
+    const hint=id.startsWith("A")?null:pinNames[id[0]]?.[idx];
+    const dx=Math.sign(x-p.x),dy=Math.sign(y-p.y);
+    const name=hint?'<text text-anchor="middle" x="'+(x-17*dx+17*Math.abs(dy))+'" y="'+(y-17*dy+4*Math.abs(dy)-13*Math.abs(dx))+'">'+hint+'</text>':'';
+    return name+'<g data-port="'+k+'"><circle cx="'+x+'" cy="'+y+'" r="13" fill="transparent"/><circle cx="'+x+'" cy="'+y+'" r="6" stroke="#007464" stroke-width="2.5" fill="'+(k===start?'#f9b344':'white')+'"/></g>';
   });
   $('board').innerHTML='<g fill="none">'+paths.join('')+'</g>'+symbols.join('')+terminals.join('');
 }
@@ -136,11 +231,20 @@ $('add').onclick=()=>{
   let i=1;
   while(parts.some(p=>p.id===type+i)) i++;
   selected=type+i;
-  parts.push(part(selected,230+(parts.length%4)*50,185,0,defaults[type]));
+  const slots=[ [200,200],[380,200],[200,70],[390,70],[90,250],[510,250],[300,170] ];
+  const [x,y]=slots.find(([x,y])=>parts.every(p=>Math.hypot(p.x-x,p.y-y)>65))||[300,170];
+  parts.push(part(selected,x,y,0,defaults[type]));
   start=null; update();
 };
 $('clear').onclick=()=>{remember(); parts=[]; wires=[]; selected=start=null; update();};
-$('undo').onclick=()=>{if(past.length) restore(past.pop());};
+$('undo').onclick=()=>{if(past.length){future.push(snapshot());restore(past.pop());}};
+$('redo').onclick=()=>{if(future.length){past.push(snapshot());restore(future.pop());}};
+document.addEventListener('keydown',event=>{
+  if(mode!=='diagram'||event.target.matches('input,textarea,select')||!(event.ctrlKey||event.metaKey))return;
+  const key=event.key.toLowerCase();
+  if(key==='z'||key==='y'){event.preventDefault();$(key==='y'||event.shiftKey?'redo':'undo').click();}
+});
+$('polarity').onchange=()=>{remember();active().value=$('polarity').value;update();};
 $('rotate').onclick=()=>{remember(); active().angle=(active().angle+90)%360; update();};
 $('remove').onclick=()=>{
   remember();
@@ -151,16 +255,28 @@ $('remove').onclick=()=>{
   }
   selected=start=null; update();
 };
-$('value').onfocus=()=>{if(active()){past.push(snapshot());if(past.length>64) past.shift();}};
-$('value').oninput=()=>{if(active()){active().value=$('value').value.trim(); draw(); stale(); $('undo').disabled=false;}};
+let changed=false;
+$('value').onfocus=$('analysis').onfocus=()=>{changed=false;};
+$('value').oninput=()=>{if(active()){if(!changed){remember();changed=true;}active().value=$('value').value.trim(); draw(); stale(); $('undo').disabled=false;$('redo').disabled=true;}};
+$('analysis').onbeforeinput=()=>{if(!changed){remember();changed=true;$('undo').disabled=false;$('redo').disabled=true;}};
 $('analysis').oninput=$('deck').oninput=$('wave').onchange=stale;
 const board=$('board');
 const position=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(board.getScreenCTM().inverse());
 board.onpointerdown=e=>{
   const key=e.target.closest('[data-port]')?.dataset.port;
+  if(probing) {
+    const id=e.target.closest('[data-id]')?.dataset.id;
+    const map=new Map(); netlist(map);
+    const label=key?'V('+map.get(key)+')':id?.startsWith('A')?'I(x'+id+'.rout)':'I('+id+')';
+    const index=result?.head.findIndex(n=>[label,label+'_mag'].some(s=>s.toLowerCase()===n.toLowerCase()));
+    setProbe(false);props();
+    if(!(index>0)||$('trace').hidden){$('tip').textContent='解析後に接地以外の端子か、電流列のある部品を選択してください。';return;}
+    $('trace').value=String(index);$('view').value='time';chooseView();
+    return;
+  }
   if(key) {
     if (start) {
-      if(start!==key && !wires.some(w=>w.includes(start)&&w.includes(key))) {remember(); wires.push([start,key]);}
+      if(start!==key && !wires.some(w=>w.includes(start)&&w.includes(key))) {const from=start;remember(); wires.push([from,key]);}
       start=null;
     } else start=key;
   } else {
@@ -179,7 +295,7 @@ board.onpointermove=e=>{
   if(!drag || !active()) return;
   const {x,y}=position(e);
   if(!drag.moved) {remember(); drag.moved=true;}
-  const snap=(v,max)=>Math.min(max,Math.max(65,Math.round(v/5)*5));
+  const snap=(v,max)=>Math.min(max,Math.max(65,$('snap').checked?Math.round(v/10)*10:Math.round(v)));
   active().x=snap(x-drag.dx,535); active().y=snap(y-drag.dy,270);
   draw();
 };
@@ -209,7 +325,7 @@ const fmt=x=>Number.isFinite(x)?Number(x.toPrecision(5)).toString():String(x);
 function resultView() {
   const {head,rows}=result;
   // Avoid drawing a path across distinct .step / .mc cases.
-  const table=rows.length===1 || rows.some(r=>r.some(x=>!Number.isFinite(x))) ||
+  const table=rows.length<=1 || rows.some(r=>r.some(x=>!Number.isFinite(x))) ||
     (!['time_s','frequency_Hz'].includes(head[0]) && !head[0].startsWith('sweep_'));
   $('table').hidden=!table;
   $('plot').style.display=table?'none':'block';
@@ -218,6 +334,7 @@ function resultView() {
   $('mode').textContent=table?'計算結果':'選択点の値';
   if(table) {
     $('reading').textContent=rows.length===1?'1 点':rows.length+' 行';
+    if(!rows.length){$('table').textContent='指定した範囲に有限の極・零点がありません。';return;}
     const records=rows.length===1?head.map((name,i)=>[name,rows[0][i]]):[head,...rows.slice(0,500)];
     $('table').innerHTML=records.map(r=>'<div>'+r.map(x=>'<span>'+esc(fmt(x))+'</span>').join('')+'</div>').join('');
     return;
@@ -229,45 +346,113 @@ function resultView() {
   $('trace').disabled=false;
   $('cursor').max=rows.length-1;
   $('cursor').value=Math.floor(rows.length/4);
+  controls();
+}
+function unit(label){
+  if(label.endsWith('_deg'))return '°';
+  if(label.startsWith('V('))return ' V';
+  if(label.startsWith('I('))return ' A';
+  return '';
+}
+function controls(){
+  const {head}=result;
+  const bode=head[0]==='frequency_Hz' && head.some(n=>n.endsWith('_mag'));
+  $('plots').hidden=false;
+  $('view').querySelector('[value="bode"]').disabled=!bode;
+  $('view').value='time';
+  chooseView();
+}
+function chooseView() {
+  if(!result)return;
+  const {head}=result;
+  const mode=$('view').value;
+  const col=Number($('trace').value);
+  const ac=mode==='bode';
+  const cols=head.flatMap((n,i)=>i>0&&(!ac||n.endsWith('_mag'))?[i]:[]);
+  const out=ac?head.findIndex(n=>n===head[col]?.replace(/_(re|im|deg)$/,'_mag')):col;
+  const item=i=>new Option(head[i].replace(/_mag$/,' '+(ac?'':'|·|')),i);
+  $('trace').replaceChildren(...cols.map(item));
+  $('trace').value=String(cols.includes(out)?out:cols[0]);
+  const main=Number($('trace').value);
+  const options=cols.filter(i=>i!==main&&(mode==='xy'||unit(head[i])===unit(head[main])));
+  $('role').textContent=mode==='xy'?'X 軸':ac?'入力':'重ねる';
+  const other=$('other').value;
+  $('other').replaceChildren(...(mode==='time'?[new Option('なし','')]:mode==='xy'?[new Option(head[0],'0')]:[]),...options.map(item));
+  const input=options.find(i=>/^V\(in\)(_mag)?$/i.test(head[i]));
+  if(other && options.includes(+other))$('other').value=other;
+  else if(input && mode!=='xy')$('other').value=String(input);
+  if(ac && !options.length)$('other').add(new Option('単位入力','0'));
   plot();
 }
-function plot(){
-  const {head,rows}=result;
-  const col=Number($('trace').value);
-  const log=head[0]==='frequency_Hz' && rows[0][0]>0;
-  let lo=Infinity,hi=-Infinity, bottom=Infinity,top=-Infinity;
-  const xs=rows.map(row=>log?Math.log10(row[0]):row[0]);
-  const ys=rows.map(row=>row[col]);
-  for(let j=0;j<rows.length;j++){
-    lo=Math.min(lo,xs[j]);hi=Math.max(hi,xs[j]);
-    bottom=Math.min(bottom,ys[j]);top=Math.max(top,ys[j]);
+
+function graph(target,xs,ys,extra,axis,log){
+  const phase=target===$('phase');
+  const height=phase?163:211;
+  const base=height+29;
+  let lo=Infinity,hi=-Infinity,bottom=Infinity,top=-Infinity;
+  for(let i=0;i<ys.length;i++){
+    lo=Math.min(lo,xs[i]);hi=Math.max(hi,xs[i]);
+    bottom=Math.min(bottom,ys[i],extra?.[i]??Infinity);
+    top=Math.max(top,ys[i],extra?.[i]??-Infinity);
   }
-  if(bottom===top){bottom-=1;top+=1;}
-  const x=i=>92+435*(xs[i]-lo)/(hi-lo||1);
-  const y=i=>246-211*(ys[i]-bottom)/(top-bottom);
+  if(top-bottom<1e-12*Math.max(1,Math.abs(top))){bottom-=1;top+=1;}
+  const x=i=>92+422*(xs[i]-lo)/(hi-lo||1);
+  const y=value=>base-height*(value-bottom)/(top-bottom);
   const tick=v=>Number(v.toPrecision(3));
   let grid='';
   for(let j=0;j<=4;j++){
-    const px=92+435*j/4, py=246-211*j/4, h=lo+j*(hi-lo)/4;
+    const px=92+422*j/4, py=base-height*j/4, h=lo+j*(hi-lo)/4;
     const label=log?10**h:h;
-    grid+='<path stroke="#e2eae6" d="M92 '+py+'H527M'+px+' 35V246"/>'+
+    grid+='<path stroke="#e2eae6" d="M92 '+py+'H514M'+px+' 29V'+base+'"/>'+
       '<text x="82" y="'+(py+5)+'" text-anchor="end">'+tick(bottom+(top-bottom)*j/4)+'</text>'+
-      '<text x="'+px+'" y="269" text-anchor="middle">'+tick(label)+'</text>';
+      '<text x="'+px+'" y="'+(base+23)+'" text-anchor="middle">'+tick(label)+'</text>';
   }
-  const axis=head[0]==='time_s'?'時間 (s)':head[0]==='frequency_Hz'?'周波数 (Hz)':head[0];
-  $('plot').innerHTML=grid+'<text x="310" y="297" text-anchor="middle">'+esc(axis)+(log?' · log':'')+'</text>'+
-    '<polyline fill="none" stroke="#007464" stroke-width="3" stroke-linejoin="round" points="'+rows.map((r,i)=>x(i)+','+y(i)).join(' ')+'"/>'+
-    '<path id="guide" stroke="#be7120" stroke-dasharray="4 4"/><circle id="dot" fill="#be7120" r="5" stroke="white" stroke-width="2"/>';
+  const curve=(values,color)=>'<polyline fill="none" stroke="'+color+'" stroke-width="2.8" stroke-linejoin="round" points="'+values.map((v,i)=>x(i)+','+y(v)).join(' ')+'"/>';
+  target.innerHTML=grid+'<text x="300" y="'+(base+48)+'" text-anchor="middle">'+esc(axis)+(log?' · log':'')+'</text>'+
+    (extra?curve(extra,'#c16a1a'):'')+curve(ys,'#007464')+
+    '<path stroke="#526967" stroke-dasharray="4 4" class="guide"/><circle fill="#007464" r="5" stroke="white" stroke-width="2"/>';
+  return i=>{
+    target.querySelector('.guide').setAttribute('d','M'+x(i)+' 29V'+base);
+    target.querySelector('circle').setAttribute('cx',x(i));
+    target.querySelector('circle').setAttribute('cy',y(ys[i]));
+  };
+}
+function plot(){
+  const {head,rows}=result;
+  const mode=$('view').value;
+  const col=Number($('trace').value);
+  const other=Number($('other').value);
+  const bode=mode==='bode';
+  const horizontal=mode==='xy'?other:0;
+  const axis=horizontal?head[horizontal]:head[0]==='time_s'?'時間 (s)':head[0]==='frequency_Hz'?'周波数 (Hz)':head[0];
+  const log=horizontal===0 && head[0]==='frequency_Hz' && rows[0][0]>0;
+  const xs=rows.map(r=>log?Math.log10(r[horizontal]):r[horizontal]);
+  const title=bode?head[col].replace('_mag','')+' / '+(other?head[other].replace('_mag',''):'1'):head[col];
+  $('mode').textContent=bode?'利得':'選択点の値';
+  $('phase').toggleAttribute('hidden',!bode);
+  $('plot').style.display='block';$('probe').hidden=false;
+  if(bode && rows.some(r=>r[col]<=0 || (other&&r[other]<=0))) {
+    $('legend').textContent='振幅が 0 の点が含まれるため dB で表示できません。';
+    $('phase').setAttribute('hidden','');$('probe').hidden=true;
+    $('plot').style.display='none';$('reading').textContent='—';return;
+  }
+  const ys=rows.map(r=>bode?20*(Math.log10(r[col])-Math.log10(other?r[other]:1)):r[col]);
+  const extra=mode==='time' && other?rows.map(r=>r[other]):null;
+  const phase=bode?rows.map(r=>((r[col+1]-(other?r[other+1]:0)+540)%360)-180):null;
+  const movePrimary=graph($('plot'),xs,ys,extra,axis,log);
+  const movePhase=bode?graph($('phase'),xs,phase,null,'位相差 (°) · 周波数 (Hz)',log):null;
   function move(){
-    const j=Number($('cursor').value);
-    $('coord').textContent=fmt(rows[j][0])+(head[0]==='time_s'?' s':head[0]==='frequency_Hz'?' Hz':'');
-    $('reading').textContent=fmt(ys[j])+(head[col].endsWith('_deg')?'°':head[col].startsWith('V(')?' V':head[col].startsWith('I(')?' A':'');
-    $('guide').setAttribute('d','M'+x(j)+' 35V246');
-    $('dot').setAttribute('cx',x(j));$('dot').setAttribute('cy',y(j));
+    const i=Number($('cursor').value);
+    $('coord').textContent=horizontal?head[horizontal]+' = '+fmt(xs[i])+unit(head[horizontal]):fmt(rows[i][0])+(head[0]==='time_s'?' s':head[0]==='frequency_Hz'?' Hz':'');
+    $('reading').textContent=fmt(ys[i])+(bode?' dB':unit(head[col]));
+    $('legend').innerHTML='<span>'+esc(title)+'</span>'+(extra?'<span>'+esc(head[other])+'　'+fmt(extra[i])+unit(head[other])+'</span>':'')+
+      (phase?'<b>位相差　'+fmt(phase[i])+'°</b>':'');
+    movePrimary(i);if(movePhase)movePhase(i);
   }
   $('cursor').oninput=move;move();
 }
-$('trace').onchange=plot;
+$('trace').onchange=$('view').onchange=chooseView;
+$('other').onchange=plot;
 $('csv').onclick=()=>save('result.csv',csv);
 function stop(){
   clearTimeout(timer);worker?.terminate();worker=null;
@@ -279,9 +464,11 @@ function fail(reason){
 }
 function run(){
   if(worker){stop();$('status').textContent='解析を中止しました。';return;}
+  setProbe(false);result=null;
   const text=mode==='diagram'?netlist():$('deck').value;
   $('status').className='';$('status').textContent='Shiki で解析中…';
   $('run').textContent='■　中止';$('csv').disabled=true;
+  $('legend').textContent='';$('other').replaceChildren();$('plots').hidden=true;$('phase').setAttribute('hidden','');
   $('plot').innerHTML=''; $('table').hidden=$('probe').hidden=$('trace').hidden=true;$('reading').textContent='—';
   worker=new Worker('worker.js',{type:'module'});
   worker.onerror=()=>fail('エンジンを読み込めません。ページを再読み込みしてください。');
@@ -295,8 +482,8 @@ function run(){
     const rows=lines.map(line=>line.split(',').map(v=>Number.isFinite(Number(v))?Number(v):v));
     result={head,rows};
     $('csv').disabled=false;
-    $('status').textContent='解析完了　·　'+rows.length+' 行　/　'+head.length+' 列'+(rows.length>500&&!$('table').hidden?'　先頭 500 行を表示':'');
     resultView();
+    $('status').textContent='解析完了　·　'+rows.length+' 行　/　'+head.length+' 列'+(rows.length>500&&!$('table').hidden?'　先頭 500 行を表示':'');
   };
   worker.postMessage({text,wave:mode==='code' && $('wave').checked});
 }

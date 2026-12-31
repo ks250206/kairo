@@ -83,7 +83,7 @@ fn value(s: String, index: Int) -> Result[F64, String] { s.split(",")[index].to_
 
 @test fn trapezoid_and_auto() -> Result[Unit, String] {
   let parts = [k.voltage(1, 0, 1.0), k.resistor(1, 2, 1.0), k.capacitor(2, 0, 1.0)]
-  let state = k.State { v: [0.0, 1.0, 0.0], i: [-1.0, 1.0, 1.0] }
+  let state = k.State { latched: [], v: [0.0, 1.0, 0.0], i: [-1.0, 1.0, 1.0] }
   let next = k.trap_step(parts, state, 0.1)?
   assert (next.v[2] - 2.0 / 21.0).abs() < 1e-12
   let result = tr.integrate_method(parts, [], state, 0.02, 1.0, 0.001, "auto")?

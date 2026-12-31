@@ -175,21 +175,21 @@ pub fn transient(parts: Array[k.Part], drives: Array[Drive], initial: k.State, i
   integrate(parts, drives, initial, interval, stop, rtol, false)
 }
 
-fn trial(mid: Array[k.Part], last: Array[k.Part], state: k.State, older: k.State, previous: F64, h: F64, gear: Bool, trap: Bool) -> Result[(k.State, k.State), String] {
+fn trial(mid: Array[k.Part], last: Array[k.Part], state: k.State, older: k.State, previous: F64, h: F64, gear: Bool, trap: Bool) -> Result[(k.State, k.State, k.State), String] {
   if trap && previous > 0.0 {
     let coarse = k.trap_step(last, state, h)?
     let half = k.trap_step(mid, state, h / 2.0)?
-    return Ok((coarse, k.trap_step(last, half, h / 2.0)?))
+    return Ok((coarse, half, k.trap_step(last, half, h / 2.0)?))
   }
   if gear && previous > 0.0 {
     let coarse = k.gear_step(last, state, older, previous, h)?
     let half = k.gear_step(mid, state, older, previous, h * 0.5)?
     let fine = k.gear_step(last, half, state, h * 0.5, h * 0.5)?
-    return Ok((coarse, fine))
+    return Ok((coarse, half, fine))
   }
   let coarse = k.step(last, state, h)?
   let half = k.step(mid, state, h * 0.5)?
-  Ok((coarse, k.step(last, half, h * 0.5)?))
+  Ok((coarse, half, k.step(last, half, h * 0.5)?))
 }
 
 /// Select Gear 2 or backward Euler. Restart at pulse corners.
@@ -227,6 +227,20 @@ pub fn integrate_method(parts: Array[k.Part], drives: Array[Drive], initial: k.S
     }
     used[d.index] = true
   }
+  let mut ports: Array[Int] = []
+  let mut bound = interval
+  for j in 0..<parts.len() {
+    if !k.is_port(parts[j]) { continue }
+    ports = ports.push(j)
+    bound = bound.min(k.flight(parts[j]))
+  }
+  if ports.len() > 0 {
+    let empty = k.zero(parts)?
+    if initial.v.len() != empty.v.len() || initial.i.len() != parts.len() {
+      return Err("incompatible initial transmission line state")
+    }
+  }
+  let mut history = [waves(parts, ports, initial, 0.0)]
   let mut times = [0.0]
   let mut states = [initial]
   let mut state = initial
@@ -241,7 +255,7 @@ pub fn integrate_method(parts: Array[k.Part], drives: Array[Drive], initial: k.S
       if accepted + rejected >= 200000 {
         return Err("transient step limit exceeded")
       }
-      h = h.min(target - t)
+      h = h.min(target - t).min(bound)
       let mut corner = stop + 1.0
       for d in drives {
         let (_, until) = sample(d.wave, t)
@@ -256,9 +270,9 @@ pub fn integrate_method(parts: Array[k.Part], drives: Array[Drive], initial: k.S
       }
       let end = if h >= target - t || t + h >= target * (1.0 - 1e-14) { target } else { t + h }
       h = end - t
-      let mid = excite(parts, drives, t + 0.5 * h)?
-      let last = excite(parts, drives, end)?
-      let (coarse, fine) = match trial(mid, last, state, older, previous, h, gear, trap) {
+      let mid = propagate(excite(parts, drives, t + 0.5 * h)?, ports, history, t + 0.5 * h)
+      let last = propagate(excite(parts, drives, end)?, ports, history, end)
+      let (coarse, half, fine) = match trial(mid, last, state, older, previous, h, gear, trap) {
         Ok(pair) => pair,
         Err(msg) => {
           if retries >= 10 || h < 1e-15 * interval.min(stop) {
@@ -271,11 +285,25 @@ pub fn integrate_method(parts: Array[k.Part], drives: Array[Drive], initial: k.S
         },
       }
       retries = 0
+      // Refine a contact transition before committing its latch or wave history.
+      let mut event = false
+      for j in 0..<state.latched.len() {
+        if j >= parts.len() { break }
+        if k.is_switch(parts[j]) && (state.latched[j] != half.latched[j] || state.latched[j] != fine.latched[j]) { event = true }
+      }
+      if event && h > interval * 0.001 {
+        rejected += 1
+        h *= 0.25
+        continue
+      }
       let ratio = estimate(parts, coarse, fine, rtol)
       let exponent = if (gear || trap) && previous > 0.0 { 1.0 / 3.0 } else { 0.5 }
       let factor = (0.9 / ratio.max(1e-12).pow(exponent)).min(2.0).max(0.1)
       if ratio <= 1.0 {
-        previous = if end >= corner * (1.0 - 1e-14) { 0.0 } else { h }
+        if ports.len() > 0 {
+          history = history.push(waves(parts, ports, half, t + 0.5 * h)).push(waves(parts, ports, fine, end))
+        }
+        previous = if event || end >= corner * (1.0 - 1e-14) { 0.0 } else { h }
         older = state
         state = fine
         t = end
@@ -292,4 +320,36 @@ pub fn integrate_method(parts: Array[k.Part], drives: Array[Drive], initial: k.S
     states = states.push(state)
   }
   Ok(Trace { times: times, states: states, accepted: accepted, rejected: rejected })
+}
+
+// The accepted step never exceeds the shortest flight time. Its two
+// substeps can therefore interpolate exclusively from committed samples.
+struct WavePoint { time: F64, amplitude: Array[F64] }
+fn waves(parts: Array[k.Part], ports: Array[Int], state: k.State, t: F64) -> WavePoint {
+  let mut values: Array[F64] = []
+  for j in ports {
+    let far = k.partner(j, parts[j])
+    values = values.push(k.outgoing(parts[far], far, state))
+  }
+  WavePoint { time: t, amplitude: values }
+}
+
+fn propagate(source: Array[k.Part], ports: Array[Int], history: Array[WavePoint], time: F64) -> Array[k.Part] {
+  let mut circuit = source
+  for j in 0..<ports.len() {
+    let index = ports[j]
+    let e = source[index]
+    let t = time - k.flight(e)
+    let mut lo = 0
+    let mut hi = history.len() - 1
+    while hi - lo > 1 {
+      let mid = (lo + hi) / 2
+      if history[mid].time <= t { lo = mid } else { hi = mid }
+    }
+    let a = history[lo]
+    let b = history[hi]
+    let weight = if t <= a.time || b.time <= a.time { 0.0 } else { ((t - a.time) / (b.time - a.time)).min(1.0) }
+    circuit[index] = k.incident(e, a.amplitude[j] + weight * (b.amplitude[j] - a.amplitude[j]))
+  }
+  circuit
 }

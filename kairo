@@ -7,28 +7,46 @@ usage() {
   --rtol N      Relative tolerance for .tran (0 < N < 1)
   -             Read the netlist from stdin
 Includes are relative to the including file, inside the input directory.
-Output is CSV. Optional tools (Python 3.10+):
-  --engine shiki|ngspice  Explicit ngspice mode for trusted local models
+Output is CSV by default.
   --format csv|json|raw|svg [--trace NAME]
+  --engine shiki  Use the default Shiki engine
+Optional tools (Python 3.10+):
+  --engine ngspice  Run trusted local models with ngspice
   --jobs N      Run .step or .mc cases concurrently
   --kicad       Convert KiCad XML netlist to SPICE on stdout'
 }
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+engine_arg=no
 for arg in "$@"; do
+  if [ "$engine_arg" = yes ]; then
+    [ "$arg" = shiki ] || exec python3 "$root/cli/tools.py" "$@"
+    engine_arg=no
+    continue
+  fi
   case "$arg" in
-    --engine|--format|--trace|--jobs|--kicad|--engine=*|--format=*|--trace=*|--jobs=*) exec python3 "$root/cli/tools.py" "$@" ;;
+    --engine) engine_arg=yes ;;
+    --engine=shiki) ;;
+    --jobs|--kicad|--engine=*|--jobs=*) exec python3 "$root/cli/tools.py" "$@" ;;
     --) break ;;
   esac
 done
 title=no
 wave=
 batch=
+format=csv
+trace=
 tol=0.001
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --engine) [ "$#" -ge 2 ] && [ "$2" = shiki ] || { usage >&2; exit 2; }; shift 2 ;;
+    --engine=shiki) shift ;;
     --chunk) batch=--chunk; shift ;;
     --cases) batch=--cases; shift ;;
+    --format) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; format=$2; shift 2 ;;
+    --trace) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; trace=$2; shift 2 ;;
+    --format=*) format=${1#*=}; shift ;;
+    --trace=*) trace=${1#*=}; shift ;;
     --wave) wave=--wave; shift ;;
     --title) title=yes; shift ;;
     --rtol) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; tol=$2; shift 2 ;;
@@ -52,7 +70,7 @@ base=$(CDPATH='' cd -- "$basedir" && pwd -P)
 escaped=$(printf '%s' "$base" | sed 's/[\\"]/\\&/g')
 printf '{"files":{"root":"%s","allow":["read"]}}\n' "$escaped" > "$work/policy.json"
 run_kairo() {
-  shiki --frontend stage0 run "$root/cli" --policy "$work/policy.json" --stdin -- --rtol "$tol" ${wave:+"$wave"} ${batch:+"$batch"}
+  shiki --frontend stage0 run "$root/cli" --policy "$work/policy.json" --stdin -- --rtol "$tol" --format "$format" ${trace:+--trace "$trace"} ${wave:+"$wave"} ${batch:+"$batch"}
 }
 if [ "$title" = yes ]; then
   IFS= read -r first || exit 2

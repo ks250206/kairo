@@ -46,3 +46,4 @@ jobs:
           python3 tests/compare_charge.py
           python3 tests/compare_analysis.py
           python3 tests/release.py
+          python3 tests/dynamic.py

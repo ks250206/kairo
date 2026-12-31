@@ -60,3 +60,20 @@ strong{display:block;color:var(--teal);font:700 clamp(20px,2.5vw,29px)/1.6 var(-
 #table div{display:flex;justify-content:space-between;font:14px/2.4 var(--mono);gap:10px;border-bottom:1px solid var(--line)}
 @media(max-width:940px){.panels{grid-template-columns:1fr}nav,main{max-width:680px}.top{margin-top:24px}}
 @media(max-width:540px){.top{align-items:flex-start;flex-direction:column;gap:14px}.actions{width:100%}#run{margin-left:auto}nav{gap:10px;font-size:12px}nav span{padding-left:10px;font-size:14px}.logo{font-size:22px}button,select{padding:6px 8px;font-size:12px}.bar,.props,#tools,label,.metrics,p{padding-inline:12px}.bar{height:58px}#tools{gap:2px}#tools select{max-width:106px}.props input{min-width:70px}#plot{font-size:17px;padding:0}.metrics select{max-width:47%}#board text{font-size:18px}}
+.editor-options,.plots,#legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 20px 0}
+.editor-options label,.plots label{padding:0;gap:6px;font-size:12px;flex-wrap:nowrap}
+.editor-options label{margin-left:auto}
+#pick[aria-pressed=true]{background:#006c5b;color:white}
+#tools{gap:6px}
+#tools select{max-width:150px}
+#phase{display:block;width:100%;font:13px var(--mono);fill:#48615c;padding-inline:15px}
+#legend{font:13px var(--mono);gap:18px;overflow-wrap:anywhere}
+#legend span:before{content:"";display:inline-block;width:18px;border-bottom:3px solid #007464;margin-right:6px;vertical-align:middle}
+#legend span+span:before{border-color:#c16a1a}
+#legend:empty{display:none}
+.plots{justify-content:space-between}
+.plots label{max-width:70%}
+.plots select{max-width:100%}
+#polarity{flex:1}
+#board{background-size:calc(100% / 60) calc(100% / 33.6);background-position:calc(100% / 118) calc(100% / 65.2)}
+@media(max-width:540px){.editor-options,.plots,#legend{padding-inline:12px;gap:6px}#tools select{max-width:95px}#tools button{padding:4px}#phase{font-size:17px;padding:0}.editor-options label{margin-left:0}#tools{gap:2px}#legend{font-size:12px}}

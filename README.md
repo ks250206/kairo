@@ -1,24 +1,24 @@
-# kairo（回路） v0.6.0
+# kairo（回路） v0.7.0（開発版）
 
 Shiki で電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立源、従属源、式で定義する電源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
 
 [日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
 
-## v0.6.0 でできること
+## v0.7.0 でできること
 
 **[kairo Studio をブラウザで開く](https://ks250206.github.io/kairo/studio.html)** · [操作ガイドと解析リファレンス](https://ks250206.github.io/kairo/reference.html)
 
-Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウザ内の Worker で実行します。部品の配置、回転、配線、値の変更、回路図の保存、SPICE テキストの編集、解析、波形の読み取り、CSV 保存ができます。
+Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウザ内の Worker で実行します。MOSFET・BJT・オペアンプも配置できます。端子をプローブで選択し、波形の重ね表示、XY 表示、交流のボード線図で解析できます。回路図は JSON、ネットリストは SPICE、解析結果は CSV で保存できます。
 
 | 機能 | Shiki ライブラリ・標準 CLI | オプション |
 | --- | --- | --- |
 | 温度・初期状態 | `.temp`、抵抗 TC、半導体の簡易温度補正、`.ic`、`.nodeset`、C/L の IC | ngspice の各デバイスモデル |
 | 条件の変更 | `.step param`、温度リスト、再現可能な一様分布の `.mc` | Python 3.10+ で `--jobs` 並列実行 |
-| 解析 | `.noise`、`.tf`、`.sens`、`.fft`、`.four`、THD | ngspice の `.pz` 極・零点解析 |
-| 素子 | K 結合コイル、MOS Level 1、Ebers–Moll BJT など | ngspice の SW、CSW、T、MOS Level 2/3、BSIM4、Gummel–Poon |
+| 解析 | `.noise`、`.tf`、`.sens`、`.fft`、`.four`、THD、線形集中定数回路の `.pz` | ngspice の極・零点解析 |
+| 素子 | K 結合コイル、MOS Level 1、Ebers–Moll BJT、SW・CSW、無損失伝送線路 T | ngspice の MOS Level 2/3、BSIM4、Gummel–Poon |
 | モデルの再利用 | `.func`、`.lib file section`、`.include`、サブ回路 | ngspice 互換の外部モデル |
 | 過渡 | BE、Gear 2、台形則、auto、PWL・EXP・SFFM・AM | [クロック付き FF と RC 負荷](circuits/advanced/mixed.cir) |
-| 出力 | CSV、測定結果 | Python 3.10+ で JSON・ASCII RAW・SVG、KiCad XML 変換 |
+| 出力 | CSV、JSON、ASCII RAW、SVG | Python 3.10+ で KiCad XML 変換 |
 
 ```sh
 ./kairo circuits/tolerance.cir
@@ -27,23 +27,28 @@ Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウ
 ./kairo circuits/advanced/transformer.cir
 ./kairo circuits/thermal.cir
 
-# 追加の入出力・並列実行には Python 3.10 以降を使用
-./kairo --jobs 4 --format json circuits/monte.cir > samples.json
+./kairo circuits/advanced/switches.cir
+./kairo circuits/advanced/line.cir
+./kairo circuits/advanced/mixed.cir
+./kairo --format json circuits/advanced/leadlag.cir
 ./kairo --format svg --trace 'V(out)_mag' circuits/filter.cir > bode.svg
 ./kairo --format raw circuits/filter.cir > filter.raw
+
+# 並列実行と KiCad 変換には Python 3.10 以降を使用
+./kairo --jobs 4 --format json circuits/monte.cir > samples.json
 ./kairo --kicad circuits/divider.xml | ./kairo -
 
-# 以下は Python 3.10 以降と ngspice が必要
+# 高度な半導体モデルの例には Python 3.10 以降と ngspice が必要
 ./kairo --engine ngspice circuits/advanced/models.cir
-./kairo --engine ngspice circuits/advanced/switches.cir
-./kairo --engine ngspice circuits/advanced/leadlag.cir
-./kairo --engine ngspice circuits/advanced/line.cir
-./kairo --engine ngspice circuits/advanced/mixed.cir
 ```
 
 標準の実行では外部シミュレータは起動しません。`--engine ngspice` は信頼できるローカル回路専用です。Shiki がファイルと掃引を展開し、ngspice が独自のモデル・時間刻みで解析します。出力の列名や点数も異なります。暗号化されたモデルやメーカー独自の拡張構文への対応は保証しません。例題は検証用のモデルです。
 
 標準 CLI と Studio は解析内容を `run_netlist(text, rtol, wave)` に渡します。ファイルの展開には CLI から `expand_includes` を先に呼びます。Studio には単一の自己完結したネットリストを入力してください。ローカルで試す場合は `sh web/build.sh`、`python3 -m http.server 8000 -d docs` の順に実行し、`http://localhost:8000/studio.html` を開きます。
+
+### v0.6 からの移行
+
+スイッチのヒステリシスを保持するため、`State` に `latched: Array[Bool]` が加わりました。`zero` や `dc` で初期化するコードはそのまま使えます。初期状態を構造体リテラルで直接作る場合は `latched: []` を追加し、次のステップには返された状態をそのまま渡してください。
 
 ## 試してみる
 
@@ -97,10 +102,14 @@ RL out 0 1k
 
 | 対応する SPICE 構文 | 意味 |
 | --- | --- |
+| `S1 a b ctl 0 vs [ON|OFF]` | 電圧制御スイッチ。`.model vs SW(RON=1 ROFF=1G VT=2.5 VH=0.5)` |
+| `W1 a b Vprobe cs [ON|OFF]` | 電圧源の電流で制御。`.model cs CSW(RON=1 ROFF=1G IT=2.5m IH=0.5m)` |
+| `T1 in 0 out 0 Z0=50 TD=5n` | 無損失伝送線路。Z0 は特性インピーダンス（Ω）、TD は片道遅延（秒） |
+| `.pz in 0 out 0 vol pz` | 有限の極・零点。入力は VOL または CUR、出力対象は POL・ZER・PZ。線形集中定数回路、未知数 255 以下 |
 | `.op` | 直流動作点。解析指定を省略した場合の既定値 |
 | `.dc V1 -1 5 0.1` | 電圧源または電流源を一定刻みで掃引。降順では負の刻みを指定 |
 | `.ac DEC 10 10 10k` | DEC は 10 倍、OCT は 2 倍あたりの点数、LIN は総点数。AC 振幅の指定がない電源の交流成分は 0 |
-| `.tran 100u 40m [UIC]` | 出力間隔と終了時刻。初期状態は直流動作点、UIC 指定時は全てゼロ。内部刻みは自動調整 |
+| `.tran 100u 40m [UIC]` | 出力間隔と終了時刻。初期状態は直流動作点、UIC 指定時は指定した初期値（既定はゼロ）。内部刻みは自動調整 |
 | `V1 a b DC 2 AC 1 90` | 直流値と交流振幅・位相（度）。電流源 I も同じ構文。単独の直流値なら DC は省略可 |
 | `SIN(offset amplitude hz)` | 正弦波。DC を省略すると初期値は offset |
 | `PULSE(low high delay rise fall width period)` | 繰り返しパルス。立ち上がり・立ち下がりは正。DC を省略すると初期値は low |
@@ -109,6 +118,8 @@ RL out 0 1k
 - 1 ファイルに解析は 1 つ。先頭行も回路として読みます。自由形式のタイトル行を読み飛ばす場合は `./kairo --title file.cir` を使ってください。コメント行 `*`、行末の `;` と `$`、継続行 `+`、`.title`、`.end` に対応します。
 - 部品・節点・モデル名の大文字小文字は区別しません。接地は 0 または GND。倍率は T、G、MEG、K、M、U、N、P、F。**M はミリ、MEG はメガ**です。単位文字列を付けずに 1k、10u のように記述します。
 - SPICE のサブセットです。制御ブロック、.print、.plot は未対応です。
+
+[スイッチ・伝送線路・極と零点の使い方](https://ks250206.github.io/kairo/reference.html#dynamic) では、整合終端の電圧が 5 ns 遅れて立ち上がる例を試せます。
 
 ### 外部回路・式・従属源・自動測定
 
@@ -233,7 +244,10 @@ python3 tests/compare_devices.py
 python3 tests/compare_charge.py
 python3 tests/compare_analysis.py
 python3 tests/release.py
+python3 tests/dynamic.py
 # ブラウザ用ビルドの動作確認には Node.js を使用
 sh web/build.sh
 node tests/web.mjs
+# 画面操作の確認には Python の Playwright と Chromium を使用
+python3 tests/studio.py
 ```

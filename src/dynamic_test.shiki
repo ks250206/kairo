@@ -1,0 +1,94 @@
+import solver as k
+import experiment as ex
+
+fn run(text: String) -> Result[Array[String], String] {
+  Ok(ex.run_netlist(text, 0.001, false)?.split("\n"))
+}
+
+fn cell(row: String, index: Int) -> Result[F64, String] {
+  row.split(",")[index].to_f64().ok_or("numeric value")
+}
+
+@test fn latch_zero_load() -> Result[Unit, String] {
+  // At zero load no measurement of switch current can recover its position.
+  let contact = k.voltage_switch(1, 2, 3, 0, 1.0, 1e9, 2.5, 0.5, false)?
+  let p = [k.voltage(1, 0, 0.0), k.voltage(3, 0, 5.0), contact, k.resistor(2, 0, 1000.0)]
+  let a = k.dc(p)?
+  assert a.latched[2] && a.i[2] == 0.0
+  let p1 = [k.voltage(1, 0, 5.0), k.voltage(3, 0, 2.5), contact, p[3]]
+  let b = k.step(p1, a, 0.001)?
+  assert b.latched[2] && b.v[2] > 4.99
+  let off = k.step([p1[0], k.voltage(3, 0, 1.9), contact, p[3]], b, 0.001)?
+  assert !off.latched[2] && off.v[2] < 0.001
+  let again = k.step(p1, off, 0.001)?
+  assert !again.latched[2]
+  Ok(())
+}
+
+@test fn switches_in_subcircuit() -> Result[Unit, String] {
+  let header = "Vdd dd 0 5\nV1 c 0 2.5\nX1 dd c out aux pair\n.subckt pair dd ctl y z\n.model vs sw(vt=2.5 vh=0.5 ron=1 roff=1g)\n.model cs csw(it=2.5m ih=0.5m)\nS1 dd y ctl 0 vs ON\nW1 dd z Vp cs OFF\nR1 ctl n 1k\nVp n 0 0\n.ends\nRo out 0 1k\nRa aux 0 1k\n"
+  let op = run(header)?
+  assert cell(op[1], 2)? > 4.9 && cell(op[1], 3)? < 0.001
+  let down = run(header + ".dc V1 4 1 -0.5")?
+  assert cell(down[4], 3)? > 4.9 && cell(down[4], 4)? > 4.9
+  assert cell(down[7], 3)? < 0.001 && cell(down[7], 4)? < 0.001
+  assert run("V1 a 0 1\nW1 a b missing c\n.model c csw").is_err()
+  assert run("V1 a 0 1\nS1 a b a 0 c\n.model c sw(ron=0)").is_err()
+  Ok(())
+}
+
+@test fn matched_line() -> Result[Unit, String] {
+  let net = "V1 src 0 PULSE(0 1 1n 100p 100p 10n 20n)\nRs src a 50\nT1 a 0 b 0 Z0=50 TD=5n\nR1 b 0 50\n"
+  let out = run(net + ".tran 50p 7n")?
+  assert cell(out[120], 3)?.abs() < 1e-8
+  assert (cell(out[122], 3)? - 0.25).abs() < 1e-7
+  assert (cell(out[141], 3)? - 0.5).abs() < 1e-7
+  let ac = run(net.replace("PULSE(0 1 1n 100p 100p 10n 20n)", "DC 1 AC 1") + ".ac lin 1 50meg 50meg")?
+  assert cell(ac[1], 9)?.abs() < 1e-8 && (cell(ac[1], 10)? + 0.5).abs() < 1e-8
+  assert run(net.replace("TD=5n", "TD=0")).is_err()
+  Ok(())
+}
+
+@test fn reflected_line_and_static_history() -> Result[Unit, String] {
+  let net = "V1 src 0 PWL(0 0 1n 1)\nRs src p 50\nT1 p 0 y 0 TD=2n Z0=50\nR1 y 0 150\n"
+  let out = run(net + ".tran 100p 6n")?
+  assert (cell(out[36], 3)? - 0.75).abs() < 1e-7
+  assert (cell(out[36], 2)? - 0.5).abs() < 1e-7
+  assert (cell(out[61], 2)? - 0.75).abs() < 1e-7
+  let steady = run(net.replace("PWL(0 0 1n 1)", "1") + ".tran 5n 10n")?
+  assert (cell(steady[1], 3)? - 0.75).abs() < 1e-7 && (cell(steady[3], 3)? - 0.75).abs() < 1e-7
+  Ok(())
+}
+
+@test fn pole_zero_ports() -> Result[Unit, String] {
+  let lead = run("R1 in out 1k\nC1 in out 1u\nR2 out 0 1k\n.pz in 0 out 0 vol pz")?
+  assert (cell(lead[1], 1)? + 2000.0).abs() < 1e-7 && (cell(lead[2], 1)? + 1000.0).abs() < 1e-7
+  let resonator = run("R1 in a 1\nL1 a out 1\nC1 out 0 1\n.pz in 0 out 0 vol pol")?
+  assert resonator.len() == 3
+  assert (cell(resonator[1], 1)? + 0.5).abs() < 1e-8
+  assert (cell(resonator[1], 2)?.abs() - 0.75.sqrt()).abs() < 1e-8
+  assert (cell(resonator[1], 2)? + cell(resonator[2], 2)?).abs() < 1e-8
+  let integrator = run("C1 x 0 1u\n.pz x 0 x 0 cur pol")?
+  assert cell(integrator[1], 1)?.abs() < 1e-8
+  assert run("R1 x 0 1k\n.pz x 0 z 0 vol pol").is_err()
+  Ok(())
+}
+
+@test fn port_pair_validation() -> Result[Unit, String] {
+  let line = k.transmission_line(1, 0, 2, 0, 50.0, 1e-9)?
+  let other = k.transmission_line(1, 0, 2, 0, 75.0, 1e-9)?
+  assert k.zero([line[0]]).is_err()
+  assert k.zero([line[1], line[0]]).is_err()
+  assert k.zero([line[0], other[1]]).is_err()
+  assert k.zero(line).is_ok()
+  Ok(())
+}
+
+@test fn no_finite_zero() -> Result[Unit, String] {
+  let rc = "R1 in out 1k\nC1 out 0 1u\n.pz in 0 out 0 vol zer"
+  assert run(rc)?.len() == 1
+  assert run(rc.replace("C1 out 0 1u", "R2 out 0 1k"))?.len() == 1
+  assert run("V1 in 0 1\nR1 in out 1k\nR2 out 0 1k\n.pz in 0 out 0 vol pol").is_err()
+  assert run("D1 in 0 d\n.model d D\n.pz in 0 in 0 cur pol").is_err()
+  Ok(())
+}

@@ -61,7 +61,7 @@ fn parameters(w: Array[String], first: Int, allowed: Array[String], line: Int) -
     }
     let x = number(w[j + 1], line)?
     let positive = ["level", "is", "n", "kp", "phi", "w", "l", "bf", "br", "pb", "vje", "vjc", "vj"]
-    if key != "vto" && (x < 0.0 || (x == 0.0 && find(positive, key) >= 0)) {
+    if key != "vto" && key != "vt" && key != "it" && (x < 0.0 || (x == 0.0 && find(positive, key) >= 0)) {
       return Err(location(line) + "invalid " + key)
     }
     if find(["fc", "mj", "mje", "mjc", "mjsw", "m"], key) >= 0 && x >= 1.0 {
@@ -84,6 +84,10 @@ fn model(w: Array[String], line: Int) -> Result[Model, String] {
   let mut allowed = ["is", "n", "cjo", "tt", "vj", "m", "fc"]
   if kind == "nmos" || kind == "pmos" { allowed = ["level", "kp", "vto", "lambda", "gamma", "phi", "is", "cgso", "cgdo", "cgbo", "cbd", "cbs", "cj", "pb", "mj", "fc", "cjsw", "mjsw"] }
   else if kind == "npn" || kind == "pnp" { allowed = ["is", "bf", "br", "vaf", "tf", "tr", "cje", "cjc", "vje", "vjc", "mje", "mjc", "fc"] }
+  else if kind == "sw" || kind == "csw" {
+    let keys = if kind == "sw" { ["ron", "roff", "vt", "vh"] } else { ["ron", "roff", "it", "ih"] }
+    return Ok(Model { name: w[1], kind: kind, values: parameters(w, 3, keys, line)? })
+  }
   else if kind != "d" {
     return Err(location(line) + "unknown model type " + kind)
   }
@@ -320,7 +324,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       }
       models = models.push(m)
     } else if w[0].starts_with(".") && w[0] != ".title" {
-      if w[0] != ".op" && w[0] != ".tran" && w[0] != ".ac" && w[0] != ".dc" && w[0] != ".noise" && w[0] != ".tf" && w[0] != ".sens" {
+      if w[0] != ".op" && w[0] != ".tran" && w[0] != ".ac" && w[0] != ".dc" && w[0] != ".noise" && w[0] != ".tf" && w[0] != ".sens" && w[0] != ".pz" {
         return Err(location(line) + "unsupported directive " + w[0])
       }
       if command.len() > 0 {
@@ -349,11 +353,12 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
     let w = rec.tokens
     if w[0].starts_with(".") || w[0].starts_with("k") { continue }
     let kind = w[0].slice(0, 1).unwrap_or("")
-    let count = if kind == "m" || kind == "e" || kind == "g" { 4 } else if kind == "q" { 3 } else { 2 }
+    let count = if kind == "m" || kind == "e" || kind == "g" || kind == "s" || kind == "t" { 4 } else if kind == "q" { 3 } else { 2 }
     if w.len() < count + 2 {
       return Err(location(rec.line) + "incomplete device " + w[0])
     }
     all_names = all_names.push(rec.path + w[0])
+    if kind == "t" { all_names = all_names.push(rec.path + w[0] + ".2") }
 
     for j in 1..=count {
       let node = if w[j] == "gnd" { "0" } else { w[j] }
@@ -384,7 +389,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
     if w[0].starts_with(".") || w[0].starts_with("k") { continue }
     let name = rec.path + w[0]
     let kind = w[0].slice(0, 1).unwrap_or("")
-    let count = if kind == "m" || kind == "e" || kind == "g" { 4 } else if kind == "q" { 3 } else { 2 }
+    let count = if kind == "m" || kind == "e" || kind == "g" || kind == "s" || kind == "t" { 4 } else if kind == "q" { 3 } else { 2 }
     if w.len() < count + 2 {
       return Err(location(line) + "expected name, two nodes and value (use * for a title)")
     }
@@ -400,6 +405,24 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
     let b = if kind == "m" || kind == "q" { pins[2] } else { pins[1] }
     if a == b {
       return Err(location(line) + "identical terminals on " + name)
+    }
+    if kind == "t" {
+      let param = parameters(w, 5, ["z0", "td"], line)?
+      let ports = k.transmission_line(a, b, pins[2], pins[3], param.get("z0").ok_or("expected Z0")?, param.get("td").ok_or("expected TD")?)?
+      for port in ports {
+        let id = all_names[parts.len()]
+        if seen_names.get(id).is_some() {
+          return Err(location(line) + "duplicate port " + id)
+        }
+        seen_names = seen_names.insert(id, parts.len())
+        names = names.push(id)
+        parts = parts.push(port)
+        signal = signal.push(port)
+        imaginary = imaginary.push(0.0)
+        kf = kf.push(0.0)
+        af = af.push(1.0)
+      }
+      continue
     }
     let mut e = k.resistor(a, b, 1.0)
     let mut re = 0.0
@@ -419,7 +442,31 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       }
       signal = signal.push(k.with_source(e, re)?)
     } else {
-      if kind == "b" || kind == "e" || kind == "g" || kind == "f" || kind == "h" {
+      if kind == "s" || kind == "w" {
+        let key = if kind == "s" { 5 } else { 4 }
+        let label = w.get(key).ok_or("missing switch model")?
+        let flag = w.get(key + 1).unwrap_or("off")
+        if w.len() > key + 2 || (flag != "on" && flag != "off") {
+          return Err(location(line) + "expected switch model [ON|OFF]")
+        }
+        let mut found = false
+        for m in models {
+          if m.name != label { continue }
+          let ron = m.values.get("ron").unwrap_or(1.0)
+          let roff = m.values.get("roff").unwrap_or(1e12)
+          if kind == "s" && m.kind == "sw" {
+            e = k.voltage_switch(a, b, pins[2], pins[3], ron, roff, m.values.get("vt").unwrap_or(0.0), m.values.get("vh").unwrap_or(0.0), flag == "on")?
+          } else if kind == "w" && m.kind == "csw" {
+            e = k.current_switch(a, b, find(all_names, w[3]), ron, roff, m.values.get("it").unwrap_or(0.0), m.values.get("ih").unwrap_or(0.0), flag == "on")?
+          } else {
+            return Err(location(line) + "wrong switch model type")
+          }
+          found = true
+        }
+        if !found {
+          return Err(location(line) + "unknown switch model " + label)
+        }
+      } else if kind == "b" || kind == "e" || kind == "g" || kind == "f" || kind == "h" {
         if kind == "b" {
           if w.len() != 5 || (w[3] != "v" && w[3] != "i") {
             return Err(location(line) + "expected V= or I=")
@@ -510,7 +557,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       return Err("element IC needs .tran ... UIC")
     }
   }
-  if measures.len() > 0 && (command[0] == ".tf" || command[0] == ".noise" || command[0] == ".sens") {
+  if measures.len() > 0 && (command[0] == ".tf" || command[0] == ".noise" || command[0] == ".sens" || command[0] == ".pz") {
     return Err("measurement requires .op, .dc, .tran or .ac")
   }
   Ok(Deck { temp: temp, kf: kf, af: af, initial: initial, spectrum: spectrum, method: method, parts: parts, nodes: nodes, names: names, drives: drives, ac_parts: signal, imaginary: imaginary, command: command, line: origin, gear: method == "gear" || method == "gear2", measures: measures })
@@ -623,6 +670,20 @@ pub fn waveform(deck: Deck, rtol: F64) -> Result[String, String] {
   let w = deck.command
   let line = deck.line
   let at = location(line)
+  if w[0] == ".pz" {
+    if w.len() != 7 || (w[5] != "vol" && w[5] != "cur") || find(["pol", "zer", "pz"], w[6]) < 0 {
+      return Err(at + "expected .pz in+ in- out+ out- VOL|CUR POL|ZER|PZ")
+    }
+    let mut pins: Array[Int] = []
+    for j in 1..=4 { pins = pins.push(find(deck.nodes, if w[j] == "gnd" { "0" } else { w[j] })) }
+    let mut rows = ["kind,real_per_s,imag_rad_per_s"]
+    for kind in ["pole", "zero"] {
+      if (kind == "pole" && w[6] == "zer") || (kind == "zero" && w[6] == "pol") { continue }
+      let roots = k.port_roots(deck.parts, pins[0], pins[1], pins[2], pins[3], w[5] == "vol", kind == "zero")?
+      for r in roots { rows = rows.push(kind + "," + r.real().to_string() + "," + r.imag().to_string()) }
+    }
+    return Ok(rows.join("\n"))
+  }
   if w[0] == ".op" && w.len() == 1 {
     return Ok(header(deck, "", false) + "\n" + row(initial_state(deck, false, false)?))
   }
@@ -681,12 +742,13 @@ pub fn waveform(deck: Deck, rtol: F64) -> Result[String, String] {
     let mut hint = k.zero(parts)?
     let mut v = hint.v
     let mut seeded = false
+    for p in parts { if k.is_switch(p) { seeded = true } }
     for item in deck.initial {
       if item.field == ".nodeset" { v[item.index] = item.value
         seeded = true
       }
     }
-    hint = k.State { v: v, i: hint.i }
+    hint = k.State { latched: [], v: v, i: hint.i }
     while j.to_f64() <= steps + 1e-12 * steps.max(1.0) {
       let value = start + j.to_f64() * delta
       parts[index] = k.with_source(e, value)?
@@ -780,10 +842,10 @@ fn initial_state(deck: Deck, tran: Bool, uic: Bool) -> Result[k.State, String] {
         return Err("conflicting capacitor IC")
       }
     }
-    return Ok(k.State { v: v, i: currents })
+    return Ok(k.State { latched: [], v: v, i: currents })
   }
-  let point = k.dc_seed(parts, k.State { v: v, i: currents })?
+  let point = k.dc_seed(parts, k.State { latched: [], v: v, i: currents })?
   let mut out = empty.i
   for j in 0..<out.len() { out[j] = point.i[j] }
-  Ok(k.State { v: point.v, i: out })
+  Ok(k.State { latched: point.latched, v: point.v, i: out })
 }

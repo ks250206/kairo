@@ -1,3 +1,4 @@
+import export as output
 import kairo as k
 
 async fn main() -> Result[Unit, String] effects { Async, Console, FileSystem } {
@@ -6,9 +7,17 @@ async fn main() -> Result[Unit, String] effects { Async, Console, FileSystem } {
   let mut wave = false
   let mut batch = false
   let mut chunk = false
+  let mut format = "csv"
+  let mut trace = ""
   let mut j = 0
   while j < args.len() {
     if args[j] == "--wave" { wave = true }
+    else if args[j] == "--format" && j + 1 < args.len() { j += 1
+      format = args[j]
+    }
+    else if args[j] == "--trace" && j + 1 < args.len() { j += 1
+      trace = args[j]
+    }
     else if args[j] == "--chunk" { chunk = true }
     else if args[j] == "--cases" { batch = true }
     else if args[j] == "--rtol" && j + 1 < args.len() {
@@ -50,6 +59,8 @@ async fn main() -> Result[Unit, String] effects { Async, Console, FileSystem } {
     }
     return Ok(())
   }
-  println(k.run_netlist(text, tol, wave)?)
+  let jobs = k.cases(text)?
+  let table = k.run_cases(jobs, tol, wave)?
+  println(output.render(table, format, trace, jobs.len() > 1)?)
   Ok(())
 }

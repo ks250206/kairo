@@ -1,0 +1,131 @@
+// The solver returns a rectangular, comma-separated table of SPICE names,
+// scalar labels and finite numbers. Preserve text fields in JSON summaries.
+fn json(rows: Array[String], names: Array[String]) -> Result[String, String] {
+  let mut data: Array[String] = []
+  for i in 1..<rows.len() {
+    let cells = rows[i].split(",")
+    if cells.len() != names.len() {
+      return Err("inconsistent column count")
+    }
+    let mut row: Array[String] = []
+    for s in cells {
+      if s.to_f64().is_some() && s.to_f64().unwrap_or(0.0).is_finite() {
+        row = row.push(Json.encode(s.to_f64().unwrap_or(0.0))?)
+      } else { row = row.push(Json.encode(s)?) }
+    }
+    data = data.push("[" + row.join(",") + "]")
+  }
+  Ok("{\"columns\":" + Json.encode(names)? + ",\"rows\":[" + data.join(",") + "]}")
+}
+
+fn raw(rows: Array[String], names: Array[String]) -> Result[String, String] {
+  let ac = names[0] == "frequency_Hz" && names.get(1).unwrap_or("").ends_with("_re")
+  let title = if ac { "AC Analysis" } else if names[0] == "time_s" { "Transient Analysis" } else if names[0].starts_with("sweep_") { "DC transfer characteristic" } else { "Operating Point" }
+  let mut fields: Array[String] = []
+  let mut indices: Array[Int] = []
+  for i in 0..<names.len() {
+    if ac && i > 0 && (i - 1) % 4 != 0 { continue }
+    let mut name = names[i]
+    let mut kind = if name.starts_with("I(") { "current" } else { "voltage" }
+    if ac && i > 0 { name = name.slice(0, name.len() - 3).unwrap_or("") }
+    if name == "time_s" || name == "frequency_Hz" { name = name.split("_")[0]
+      kind = name
+    }
+    fields = fields.push("\t" + indices.len().to_string() + "\t" + name + "\t" + kind)
+    indices = indices.push(i)
+  }
+  let flag = if ac { "complex" } else { "real" }
+  let mut lines = ["Title: kairo", "Plotname: " + title, "Flags: " + flag, "No. Variables: " + indices.len().to_string(), "No. Points: " + (rows.len() - 1).to_string(), "Variables:", fields.join("\n"), "Values:"]
+  for i in 1..<rows.len() {
+    let cells = rows[i].split(",")
+    let mut sample: Array[String] = []
+    for j in indices {
+      let mut v = cells[j]
+      if !v.to_f64().is_some() {
+        return Err("RAW needs numeric waveform columns. Try --wave")
+      }
+      if ac { v += "," + if j == 0 { "0" } else { cells[j + 1] } }
+      sample = sample.push(v)
+    }
+    lines = lines.push((i - 1).to_string() + "\t" + sample.join("\n\t"))
+  }
+  Ok(lines.join("\n"))
+}
+
+fn escape(name: String) -> String {
+  name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+fn svg(rows: Array[String], names: Array[String], trace: String) -> Result[String, String] {
+  if rows.len() < 3 || names.len() < 2 {
+    return Err("SVG needs two or more samples")
+  }
+  let mut col = if trace == "" { 1 } else { -1 }
+  for j in 1..<names.len() {
+    let name = names[j].to_lower()
+    if name == trace.to_lower() || (trace == "" && (name == "v(out)" || name == "v(out)_mag")) { col = j }
+  }
+  if col < 0 {
+    return Err("unknown --trace " + trace)
+  }
+  let mut x: Array[F64] = []
+  let mut y: Array[F64] = []
+  let mut lo = 1e308
+  let mut hi = -1e308
+  let mut bottom = 1e308
+  let mut top = -1e308
+  for j in 1..<rows.len() {
+    let row = rows[j].split(",")
+    let a = row[0].to_f64().ok_or("expected numeric axis")?
+    let b = row[col].to_f64().ok_or("expected numeric trace")?
+    lo = lo.min(a)
+    hi = hi.max(a)
+    bottom = bottom.min(b)
+    top = top.max(b)
+    x = x.push(a)
+    y = y.push(b)
+  }
+  let mut points: Array[String] = []
+  for j in 0..<x.len() {
+    let px = if hi == lo { 420.0 } else { 100.0 + 640.0 * (x[j] - lo) / (hi - lo) }
+    let py = if top == bottom { 175.0 } else { 290.0 - 230.0 * (y[j] - bottom) / (top - bottom) }
+    points = points.push(px.to_fixed(3).ok_or("invalid plot coordinate")? + "," + py.to_fixed(3).ok_or("invalid plot coordinate")?)
+  }
+  let mut tags = ["<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 360'>", "<rect width='800' height='360' fill='#f6faf9'/>",
+    "<g fill='#153633' font-family='monospace' font-size='14'>",
+    "<text x='100' y='32'>" + escape(names[col]) + "</text>",
+    "<text x='420' y='342' text-anchor='middle'>" + escape(names[0]) + "</text>",
+    "<text x='100' y='314'>" + lo.to_string() + "</text>",
+    "<text x='740' y='314' text-anchor='end'>" + hi.to_string() + "</text>"]
+  for j in 0..=4 {
+    let py = (60.0 + 57.5 * j.to_f64()).to_string()
+    let val = top - (top - bottom) * (j.to_f64() / 4.0)
+    tags = tags.push("<path stroke='#d4e4df' d='M100 " + py + "H740'/>")
+    let label = val.to_string()
+    let length = if label.len() > 10 { " textLength='80' lengthAdjust='spacingAndGlyphs'" } else { "" }
+    tags = tags.push("<text x='94' y='" + py + "' text-anchor='end'" + length + ">" + label + "</text>")
+  }
+  tags = tags.push("</g><polyline points='" + points.join(" ") + "' fill='none' stroke='#007464' stroke-width='2.5'/></svg>")
+  Ok(tags.join("\n"))
+}
+
+pub fn render(csv: String, format: String, trace: String, sweep: Bool) -> Result[String, String] {
+  if format == "csv" {
+    return Ok(csv)
+  }
+  let rows = csv.split("\n")
+  let names = rows[0].split(",")
+  if format == "json" {
+    return json(rows, names)
+  }
+  if sweep {
+    return Err("RAW and SVG need a single case")
+  }
+  if format == "raw" {
+    return raw(rows, names)
+  }
+  if format == "svg" {
+    return svg(rows, names, trace)
+  }
+  Err("unknown --format " + format)
+}

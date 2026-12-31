@@ -125,7 +125,7 @@ fn expand(body: Array[Statement], definitions: Array[Definition], path: String, 
           }
         }
       }
-      let count = if kind == "x" { end - 2 } else if kind == "m" || kind == "e" || kind == "g" { 4 } else if kind == "q" { 3 } else { 2 }
+      let count = if kind == "x" { end - 2 } else if kind == "m" || kind == "e" || kind == "g" || kind == "s" || kind == "t" { 4 } else if kind == "q" { 3 } else { 2 }
       if count < 1 || w.len() < count + 2 {
         return Err(at + "incomplete element " + name)
       }
@@ -167,8 +167,9 @@ fn expand(body: Array[Statement], definitions: Array[Definition], path: String, 
         }
         continue
       }
-      if kind == "f" || kind == "h" { w[3] = path + w[3] }
-      if (kind == "q" || kind == "m" || kind == "d") && index_of(local, w[count + 1]) >= 0 {
+      if kind == "f" || kind == "h" || kind == "w" { w[3] = path + w[3] }
+      if kind == "w" && w.len() >= 5 && index_of(local, w[4]) >= 0 { w[4] = path + w[4] }
+      if (kind == "q" || kind == "m" || kind == "d" || kind == "s") && index_of(local, w[count + 1]) >= 0 {
         w[count + 1] = path + w[count + 1]
       }
     }
