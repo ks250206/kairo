@@ -1,37 +1,56 @@
 import std.linalg as la
 
-/// Two terminals a,b. Voltage is Va-Vb and positive current flows from a to b.
+/// Main path a to b. For transistors these are D/S or C/E.
 pub struct Part {
   pub kind: String,
   pub a: Int,
   pub b: Int,
   value: F64,
   thermal: F64,
+  control: Int,
+  bulk: Int,
+  params: Array[F64],
 }
 
 pub fn resistor(a: Int, b: Int, ohm: F64) -> Part {
-  Part { thermal: 0.0, kind: "R", a: a, b: b, value: ohm }
+  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "R", a: a, b: b, value: ohm }
 }
 
 pub fn capacitor(a: Int, b: Int, farad: F64) -> Part {
-  Part { thermal: 0.0, kind: "C", a: a, b: b, value: farad }
+  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "C", a: a, b: b, value: farad }
 }
 
 pub fn inductor(a: Int, b: Int, henry: F64) -> Part {
-  Part { thermal: 0.0, kind: "L", a: a, b: b, value: henry }
+  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "L", a: a, b: b, value: henry }
 }
 
 pub fn voltage(a: Int, b: Int, volts: F64) -> Part {
-  Part { thermal: 0.0, kind: "V", a: a, b: b, value: volts }
+  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "V", a: a, b: b, value: volts }
 }
 
 pub fn current(a: Int, b: Int, amps: F64) -> Part {
-  Part { thermal: 0.0, kind: "I", a: a, b: b, value: amps }
+  Part { control: 0, bulk: 0, params: [], thermal: 0.0, kind: "I", a: a, b: b, value: amps }
 }
 
 /// Shockley diode, anode first, at 27 degrees Celsius (300.15 K).
 pub fn diode(a: Int, b: Int, saturation: F64, ideality: F64) -> Part {
-  Part { kind: "D", a: a, b: b, value: saturation, thermal: 0.025864925786 * ideality }
+  Part { control: 0, bulk: 0, params: [], kind: "D", a: a, b: b, value: saturation, thermal: 0.025864925786 * ideality }
+}
+
+/// Level 1 channel. beta = KP * W/L. VTO is signed (normally negative for PMOS).
+pub fn mosfet(d: Int, g: Int, s: Int, bulk: Int, pmos: Bool, vto: F64, beta: F64, lambda: F64, gamma: F64, phi: F64) -> Part {
+  let sign = if pmos { -1.0 } else { 1.0 }
+  Part { kind: "M", a: d, b: s, control: g, bulk: bulk, value: beta, thermal: 0.0, params: [sign, sign * vto, lambda, gamma, phi] }
+}
+
+/// Ebers-Moll transistor. Use zero Early voltage to disable base-width modulation.
+pub fn bjt(c: Int, b: Int, e: Int, pnp: Bool, saturation: F64, bf: F64, br: F64, vaf: F64) -> Part {
+  let sign = if pnp { -1.0 } else { 1.0 }
+  Part { kind: "Q", a: c, b: e, control: b, bulk: 0, value: saturation, thermal: 0.025864925786, params: [sign, bf, br, vaf] }
+}
+
+pub fn nonlinear(e: Part) -> Bool {
+  e.kind == "D" || e.kind == "M" || e.kind == "Q"
 }
 
 pub fn with_source(e: Part, value: F64) -> Result[Part, String] {
@@ -63,9 +82,28 @@ fn validate(parts: Array[Part]) -> Result[Int, String] {
     return Err("empty circuit")
   }
   let mut n = 0
+  let mut branches = parts.len()
   for e in parts {
     if e.a < 0 || e.b < 0 || e.a == e.b {
       return Err("invalid terminals")
+    }
+    if e.control < 0 || e.bulk < 0 {
+      return Err("invalid transistor terminal")
+    }
+    if e.control > n { n = e.control }
+    if e.bulk > n { n = e.bulk }
+    for x in e.params { if !x.is_finite() {
+      return Err("non-finite transistor parameter")
+    }
+    }
+    if e.kind == "Q" {
+      branches += 1
+      if e.params[1] <= 0.0 || e.params[2] <= 0.0 || e.params[3] < 0.0 {
+        return Err("invalid BJT gains or Early voltage")
+      }
+    }
+    if e.kind == "M" && (e.params[2] < 0.0 || e.params[3] < 0.0 || e.params[4] <= 0.0) {
+      return Err("invalid MOSFET channel or body parameters")
     }
     if e.a > n { n = e.a }
     if e.b > n { n = e.b }
@@ -76,11 +114,11 @@ fn validate(parts: Array[Part]) -> Result[Int, String] {
       return Err("invalid diode ideality")
     }
     if e.kind != "I" && e.kind != "V" && e.value <= 0.0 {
-      return Err("R, L, C and diode saturation current must be positive")
+      return Err("expected positive passive value, saturation current or MOSFET beta")
     }
   }
   // A connected graph on n+1 nodes needs at least n branches.
-  if n > parts.len() {
+  if n > branches {
     return Err("use consecutive nodes starting at ground 0")
   }
   Ok(n)
@@ -100,11 +138,74 @@ fn unpack(x: Array[F64], offset: Int, nodes: Int, count: Int) -> State {
   State { v: v, i: i }
 }
 
+// Bias coordinates are polarity-normalized. MOS = (Vgs,Vds,Vbs),
+// BJT = (Vbe,Vbc,0), diode = (Vd,0,0).
+struct Bias { x: F64, y: F64, z: F64 }
+
+fn point(e: Part, v: Array[F64]) -> Bias {
+  if e.kind == "Q" {
+    let sign = e.params[0]
+    return Bias { x: sign * (v[e.control] - v[e.b]), y: sign * (v[e.control] - v[e.a]), z: 0.0 }
+  }
+  if e.kind == "M" {
+    let sign = e.params[0]
+    return Bias { x: sign * (v[e.control] - v[e.b]), y: sign * (v[e.a] - v[e.b]), z: sign * (v[e.bulk] - v[e.b]) }
+  }
+  Bias { x: v[e.a] - v[e.b], y: 0.0, z: 0.0 }
+}
+
+// Affine branch law I = offset + gd*V(a,b) + gm*V(control,b) + gb*V(bulk,b).
+struct Law { offset: F64, gd: F64, gm: F64, gb: F64 }
+
+fn channel(e: Part, u: Bias, seed: Bool) -> Law {
+  let reverse = u.y < 0.0
+  let shift = if reverse { u.y } else { 0.0 }
+  let v = u.y.abs()
+  let phi = e.params[4]
+  let gamma = e.params[3]
+  let body = u.z - shift
+  let root = phi.sqrt()
+  // SPICE Level 1 uses a linear continuation for forward substrate bias.
+  let r = if body <= 0.0 { (phi - body).sqrt() } else { (root - body / (2.0 * root)).max(0.0) }
+  let over = (u.x - shift - e.params[1] - gamma * (r - root)).max(0.0)
+  let pinch = v.min(over)
+  let modulation = 1.0 + e.params[2] * v
+  let ids = e.value * pinch * (over - 0.5 * pinch)
+  let gm = e.value * pinch * modulation
+  let gb = if r > 0.0 { gm * gamma / (2.0 * r.max(root)) } else { 0.0 }
+  let slope = e.value * (over - pinch) * modulation + ids * e.params[2]
+  let dir = if reverse { -1.0 } else { 1.0 }
+  let gd = if reverse { slope + gm + gb } else { slope }
+  let offset = e.params[0] * (dir * (ids * modulation - gm * u.x - gb * u.z) - gd * u.y)
+  // A temporary conductance gives CMOS outputs a first estimate at zero bias.
+  let start = if seed { 1e-8 } else { 0.0 }
+  Law { offset: offset, gd: gd + start, gm: dir * gm, gb: dir * gb }
+}
+
+fn bipolar(e: Part, u: Bias, base: Bool) -> Law {
+  let ef = e.value * (u.x / e.thermal).exp()
+  let er = e.value * (u.y / e.thermal).exp()
+  let f = ef - e.value
+  let r = er - e.value
+  let early = if e.params[3] > 0.0 { 1.0 / e.params[3] } else { 0.0 }
+  let factor = 1.0 - early * u.y
+  let bf = e.params[1]
+  let br = e.params[2]
+  let current = if base { f / bf + r / br } else { (f - r) * factor - r / br }
+  let dx = if base { ef / e.thermal / bf } else { ef / e.thermal * factor }
+  let dy = if base { er / e.thermal / br } else { -er / e.thermal * (factor + 1.0 / br) - (f - r) * early }
+  Law { offset: e.params[0] * (current - dx * u.x - dy * u.y), gd: -dy, gm: dx + dy, gb: 0.0 }
+}
+
 // Unknowns are node potentials (excluding ground) followed by branch currents.
 // Each branch contributes KCL entries and one equation p*(Va-Vb) + q*I = rhs.
-fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[F64], quadrature: Array[F64]) -> Result[Phasor, String] {
+fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[Bias], quadrature: Array[F64], seed: Bool) -> Result[Phasor, String] {
   let n = validate(parts)?
-  let m = n + parts.len()
+  // BJT base currents have separate unknowns, after the public branch currents.
+  let mut order: Array[Int] = []
+  for j in 0..<parts.len() { order = order.push(j) }
+  for j in 0..<parts.len() { if parts[j].kind == "Q" { order = order.push(j) } }
+  let m = n + order.len()
   let blocks = if omega > 0.0 { 2 } else { 1 }
   let size = blocks * m
   if dt > 0.0 {
@@ -122,9 +223,13 @@ fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[
   }
   let mut matrix = Array.filled(size * size, 0.0)
   let mut rhs = Array.filled(size, 0.0)
-  for j in 0..<parts.len() {
+  for branch in 0..<order.len() {
+    let j = order[branch]
     let e = parts[j]
-    let k = n + j
+    let base_current = branch >= parts.len()
+    let k = n + branch
+    let mut gm = 0.0
+    let mut gb = 0.0
     let mut p = 1.0
     let mut q = 0.0
     let mut pi = 0.0
@@ -135,8 +240,15 @@ fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[
       p = 0.0
       q = 1.0
       rhs[k] = e.value
+    } else if e.kind == "M" || e.kind == "Q" {
+      let law = if e.kind == "M" { channel(e, junction[j], seed) } else { bipolar(e, junction[j], base_current) }
+      p = -law.gd
+      gm = -law.gm
+      gb = -law.gb
+      q = 1.0
+      if omega == 0.0 { rhs[k] = law.offset }
     } else if e.kind == "D" {
-      let vd = junction[j]
+      let vd = junction[j].x
       let forward = e.value * (vd / e.thermal).exp()
       let g = forward / e.thermal
       if !g.is_finite() {
@@ -162,7 +274,7 @@ fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[
         rhs[k] = q * prev.i[j]
       }
     }
-    let scale = p.abs().max(q.abs()).max(pi.abs()).max(qi.abs())
+    let scale = p.abs().max(q.abs()).max(pi.abs()).max(qi.abs()).max(gm.abs()).max(gb.abs())
     if !scale.is_finite() || !rhs[k].is_finite() {
       return Err("component overflow")
     }
@@ -178,13 +290,18 @@ fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[
       let row = (base + k) * size
       matrix[row + base + k] = q / scale
       if blocks == 2 { matrix[row + other + k] = sign * qi / scale }
+      let from = if base_current { e.control } else { e.a }
+      if from > 0 { matrix[(base + from - 1) * size + base + k] += 1.0 }
+      if e.b > 0 { matrix[(base + e.b - 1) * size + base + k] -= 1.0 }
+      if e.control > 0 { matrix[row + base + e.control - 1] += gm / scale }
+      if e.bulk > 0 { matrix[row + base + e.bulk - 1] += gb / scale }
+      if e.b > 0 { matrix[row + base + e.b - 1] -= (gm + gb) / scale }
       for terminal in 0..<2 {
         let node = if terminal == 0 { e.a } else { e.b }
         let direction = if terminal == 0 { 1.0 } else { -1.0 }
         if node > 0 {
           let col = node - 1
-          matrix[(base + col) * size + base + k] = direction
-          matrix[row + base + col] = direction * p / scale
+          matrix[row + base + col] += direction * p / scale
           if blocks == 2 { matrix[row + other + col] = direction * sign * pi / scale }
         }
       }
@@ -202,47 +319,61 @@ fn linear(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Array[
 
 // Newton iteration in junction voltages. Limit forward moves by the
 // logarithm of the proposed change in thermal-voltage units (PN limiting).
-fn operating(parts: Array[Part], prev: State, dt: F64) -> Result[State, String] {
-  let mut junction = Array.filled(parts.len(), 0.0)
-  if dt > 0.0 {
-    let n = validate(parts)?
-    if prev.v.len() != n + 1 {
-      return Err("incompatible previous state")
-    }
-    for j in 0..<parts.len() {
-      let e = parts[j]
-      if e.kind == "D" { junction[j] = prev.v[e.a] - prev.v[e.b] }
-    }
+fn limited(old: F64, next: F64, thermal: F64) -> F64 {
+  if next - old > 2.0 * thermal && next > 0.0 {
+    let base = old.max(0.0)
+    return base + thermal * (1.0 + (next - base) / thermal).ln()
   }
-  for _ in 0..<100 {
-    let s = linear(parts, prev, dt, 0.0, junction, [])?.re
+  next
+}
+
+fn operating(parts: Array[Part], prev: State, dt: F64) -> Result[State, String] {
+  let n = validate(parts)?
+  if dt > 0.0 && prev.v.len() != n + 1 {
+    return Err("incompatible previous state")
+  }
+  let mut junction = Array.filled(parts.len(), Bias { x: 0.0, y: 0.0, z: 0.0 })
+  if dt > 0.0 {
+    for j in 0..<parts.len() { junction[j] = point(parts[j], prev.v) }
+  }
+  let mut seed = false
+  for e in parts { if e.kind == "M" && dt == 0.0 { seed = true } }
+  for _ in 0..<150 {
+    let s = linear(parts, prev, dt, 0.0, junction, [], seed)?.re
     let mut done = true
     for j in 0..<parts.len() {
       let e = parts[j]
-      if e.kind == "D" {
-        let vd = s.v[e.a] - s.v[e.b]
-        let delta = vd - junction[j]
-        if delta > 2.0 * e.thermal && vd > 0.0 {
-          let base = junction[j].max(0.0)
-          junction[j] = base + e.thermal * (1.0 + (vd - base) / e.thermal).ln()
-          done = false
-        } else {
-          let exact = e.value * ((vd / e.thermal).exp() - 1.0)
+      if !nonlinear(e) { continue }
+      let u = point(e, s.v)
+      let old = junction[j]
+      let change = (u.x - old.x).abs().max((u.y - old.y).abs()).max((u.z - old.z).abs())
+      if change > 1e-9 { done = false }
+      if e.kind == "M" {
+
+        let weight = (2.0 / change.max(2.0)).min(1.0)
+        junction[j] = Bias { x: old.x + weight * (u.x - old.x), y: old.y + weight * (u.y - old.y), z: old.z + weight * (u.z - old.z) }
+      } else {
+        let vx = limited(old.x, u.x, e.thermal)
+        let vy = limited(old.y, u.y, e.thermal)
+        junction[j] = Bias { x: vx, y: vy, z: 0.0 }
+        if e.kind == "D" && vx == u.x {
+          let exact = e.value * ((vx / e.thermal).exp() - 1.0)
           if !exact.is_finite() {
             return Err("diode current overflow")
           }
-          if (exact - s.i[j]).abs() > 1e-12 + 1e-8 * exact.abs() || delta.abs() > 1e-8 {
-            done = false
-          }
-          junction[j] = vd
+          if (exact - s.i[j]).abs() > 1e-12 + 1e-8 * exact.abs() { done = false }
         }
       }
     }
     if done {
-      return Ok(s)
+      // Never return a solution that relies on the temporary channel conductance.
+      if seed { seed = false }
+      else {
+        return Ok(s)
+      }
     }
   }
-  Err("diode Newton iteration failed to converge after 100 iterations")
+  Err("nonlinear Newton iteration failed to converge after 150 iterations")
 }
 
 /// DC operating point. Capacitors are open and inductors shorted.
@@ -269,22 +400,22 @@ pub fn small_signal(parts: Array[Part], bias: State, imaginary: Array[F64], hz: 
   if imaginary.len() != parts.len() || bias.v.len() != n + 1 || bias.i.len() != parts.len() {
     return Err("incompatible AC bias or excitation")
   }
-  let mut junction = Array.filled(parts.len(), 0.0)
+  let mut junction = Array.filled(parts.len(), Bias { x: 0.0, y: 0.0, z: 0.0 })
   for j in 0..<parts.len() {
     let e = parts[j]
     if !imaginary[j].is_finite() || (e.kind != "V" && e.kind != "I" && imaginary[j] != 0.0) {
       return Err("invalid imaginary excitation")
     }
-    junction[j] = bias.v[e.a] - bias.v[e.b]
+    junction[j] = point(e, bias.v)
   }
-  linear(parts, bias, 0.0, omega, junction, imaginary)
+  linear(parts, bias, 0.0, omega, junction, imaginary, false)
 }
 
 /// Linear AC analysis with real source phasors and exp(+j omega t).
 pub fn ac(parts: Array[Part], hz: F64) -> Result[Phasor, String] {
   for e in parts {
-    if e.kind == "D" {
-      return Err("diodes require small_signal with a DC bias")
+    if nonlinear(e) {
+      return Err("nonlinear parts require small_signal with a DC bias")
     }
   }
   small_signal(parts, zero(parts)?, Array.filled(parts.len(), 0.0), hz)

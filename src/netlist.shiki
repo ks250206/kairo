@@ -1,3 +1,4 @@
+import hierarchy as h
 import solver as k
 import transient as tr
 
@@ -54,30 +55,67 @@ fn words(line: String) -> Array[String] {
   line.replace("\t", " ").replace("(", " ").replace(")", " ").replace(",", " ").replace("=", " ").split(" ").iter().filter(fn(s: String) { !s.is_empty() }).collect()
 }
 
-struct Model { name: String, saturation: F64, ideality: F64 }
+struct Model { name: String, kind: String, values: Map[String, F64] }
 
-fn model(w: Array[String], line: Int) -> Result[Model, String] {
-  if w.len() < 3 || w[2] != "d" || w.len() % 2 == 0 {
-    return Err(location(line) + "expected .model name D(IS=... N=...)")
+fn parameters(w: Array[String], first: Int, allowed: Array[String], line: Int) -> Result[Map[String, F64], String] {
+  let mut p: Map[String, F64] = Map.new()
+  if (w.len() - first) % 2 != 0 {
+    return Err(location(line) + "expected parameter=value pairs")
   }
-  let mut sat = 1e-14
-  let mut ideal = 1.0
-  let mut j = 3
-  let mut seen: Array[String] = []
+  let mut j = first
   while j < w.len() {
+    let key = w[j]
+    if find(allowed, key) < 0 || p.get(key).is_some() {
+      return Err(location(line) + "unsupported or repeated parameter " + key)
+    }
     let x = number(w[j + 1], line)?
-    if x <= 0.0 || find(seen, w[j]) >= 0 {
-      return Err(location(line) + "invalid or repeated diode parameter")
+    if key != "vto" && (x < 0.0 || (x == 0.0 && key != "lambda" && key != "gamma" && key != "vaf")) {
+      return Err(location(line) + "invalid " + key)
     }
-    if w[j] == "is" { sat = x }
-    else if w[j] == "n" { ideal = x }
-    else {
-      return Err(location(line) + "unsupported diode parameter " + w[j])
+    if key == "level" && x != 1.0 {
+      return Err(location(line) + "only MOS level 1 is supported")
     }
-    seen = seen.push(w[j])
+    p = p.insert(key, x)
     j += 2
   }
-  Ok(Model { name: w[1], saturation: sat, ideality: ideal })
+  Ok(p)
+}
+
+fn model(w: Array[String], line: Int) -> Result[Model, String] {
+  if w.len() < 3 {
+    return Err(location(line) + "expected .model name type")
+  }
+  let kind = w[2]
+  let mut allowed = ["is", "n"]
+  if kind == "nmos" || kind == "pmos" { allowed = ["level", "kp", "vto", "lambda", "gamma", "phi"] }
+  else if kind == "npn" || kind == "pnp" { allowed = ["is", "bf", "br", "vaf"] }
+  else if kind != "d" {
+    return Err(location(line) + "unknown model type " + kind)
+  }
+  Ok(Model { name: w[1], kind: kind, values: parameters(w, 3, allowed, line)? })
+}
+
+fn semiconductor(w: Array[String], pins: Array[Int], models: Array[Model], line: Int) -> Result[k.Part, String] {
+  let name = w[pins.len() + 1]
+  let kind = w[0].slice(0, 1).unwrap_or("")
+  for m in models {
+    if m.name != name { continue }
+    let p = m.values
+    if kind == "d" && m.kind == "d" && w.len() == 4 {
+      return Ok(k.diode(pins[0], pins[1], p.get("is").unwrap_or(1e-14), p.get("n").unwrap_or(1.0)))
+    }
+    if kind == "q" && (m.kind == "npn" || m.kind == "pnp") && w.len() == 5 {
+      return Ok(k.bjt(pins[0], pins[1], pins[2], m.kind == "pnp", p.get("is").unwrap_or(1e-16), p.get("bf").unwrap_or(100.0), p.get("br").unwrap_or(1.0), p.get("vaf").unwrap_or(0.0)))
+    }
+    if kind == "m" && (m.kind == "nmos" || m.kind == "pmos") {
+      let geometry = parameters(w, 6, ["w", "l"], line)?
+      let ratio = geometry.get("w").unwrap_or(1e-4) / geometry.get("l").unwrap_or(1e-4)
+      let beta = p.get("kp").unwrap_or(2e-5) * ratio
+      return Ok(k.mosfet(pins[0], pins[1], pins[2], pins[3], m.kind == "pmos", p.get("vto").unwrap_or(0.0), beta, p.get("lambda").unwrap_or(0.0), p.get("gamma").unwrap_or(0.0), p.get("phi").unwrap_or(0.6)))
+    }
+    return Err(location(line) + "model mismatch or unsupported instance parameters on " + w[0])
+  }
+  Err(location(line) + "unknown model " + name)
 }
 
 struct Source {
@@ -149,11 +187,11 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       numbers = numbers.push(j + 1)
     }
   }
-  let mut models: Array[Model] = []
+  let mut statements: Array[h.Statement] = []
   let mut command: Array[String] = []
   let mut origin = 0
   for j in 0..<records.len() {
-    let w = words(records[j])
+    let mut w = words(records[j])
     let line = numbers[j]
     if w.len() == 0 {
       return Err(location(line) + "empty statement")
@@ -166,6 +204,18 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
     if record.split("\"").len() > 1 {
       return Err(location(line) + "quoted strings are not supported")
     }
+    if w[0] == ".subckt" || w[0].starts_with("x") {
+      // Preserve assignment boundaries when the number of ports is unknown.
+      let spaced = record.replace("=", " = ").replace("\t", " ").split(" ").iter().filter(fn(s: String) { !s.is_empty() }).collect().join(" ")
+      w = spaced.replace(" = ", "=").split(" ")
+    }
+    statements = statements.push(h.Statement { tokens: w, line: line, path: "" })
+  }
+  let flat = h.flatten(statements)?
+  let mut models: Array[Model] = []
+  for rec in flat {
+    let w = rec.tokens
+    let line = rec.line
     if w[0] == ".model" {
       let m = model(w, line)?
       for other in models { if other.name == m.name {
@@ -191,27 +241,28 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
   let mut signal: Array[k.Part] = []
   let mut imaginary: Array[F64] = []
   let mut grounded = false
-  for j in 0..<records.len() {
-    let w = words(records[j])
-    let line = numbers[j]
+  for rec in flat {
+    let w = rec.tokens
+    let line = rec.line
     if w[0].starts_with(".") { continue }
-    let name = w[0]
-    let kind = name.slice(0, 1).unwrap_or("")
-    if w.len() < 4 {
+    let name = rec.path + w[0]
+    let kind = w[0].slice(0, 1).unwrap_or("")
+    let count = if kind == "m" { 4 } else if kind == "q" { 3 } else { 2 }
+    if w.len() < count + 2 {
       return Err(location(line) + "expected name, two nodes and value (use * for a title)")
     }
     if find(names, name) >= 0 {
       return Err(location(line) + "duplicate part " + name)
     }
     let mut pins: Array[Int] = []
-    for q in 1..=2 {
+    for q in 1..=count {
       let node = if w[q] == "gnd" { "0" } else { w[q] }
       if node == "0" { grounded = true }
       if find(nodes, node) < 0 { nodes = nodes.push(node) }
       pins = pins.push(find(nodes, node))
     }
     let a = pins[0]
-    let b = pins[1]
+    let b = if count > 2 { pins[2] } else { pins[1] }
     if a == b {
       return Err(location(line) + "identical terminals on " + name)
     }
@@ -233,21 +284,12 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       }
       signal = signal.push(k.with_source(e, re)?)
     } else {
-      if w.len() != 4 {
-        return Err(location(line) + "unsupported parameters on " + name)
-      }
-      if kind == "d" {
-        let mut found = false
-        for m in models {
-          if m.name == w[3] {
-            e = k.diode(a, b, m.saturation, m.ideality)
-            found = true
-          }
-        }
-        if !found {
-          return Err(location(line) + "unknown diode model " + w[3])
-        }
+      if kind == "d" || kind == "q" || kind == "m" {
+        e = semiconductor(w, pins, models, line)?
       } else {
+        if w.len() != 4 {
+          return Err(location(line) + "unsupported parameters on " + name)
+        }
         if kind != "r" && kind != "l" && kind != "c" {
           return Err(location(line) + "unsupported device " + name)
         }
@@ -328,7 +370,7 @@ fn ac_sweep(deck: Deck) -> Result[String, String] {
   }
   let base = if w[1] == "dec" { 10.0 } else { 2.0 }
   let mut bias = k.zero(deck.parts)?
-  for e in deck.parts { if e.kind == "D" { bias = k.dc(deck.parts)?
+  for e in deck.parts { if k.nonlinear(e) { bias = k.dc(deck.parts)?
     break
   }
   }

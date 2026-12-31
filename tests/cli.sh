@@ -16,3 +16,7 @@ if printf '* bad input\nR1 out 0 25bad\n' | ./kairo - > "$tmp/error.csv" 2>"$tmp
 fi
 test ! -s "$tmp/error.csv"
 grep -q 'line 2: invalid SPICE number' "$tmp/error"
+./kairo circuits/dividers.cir > "$tmp/instances"
+grep -q '^6,3,3,2,2,' "$tmp/instances"
+./kairo circuits/switch.cir > "$tmp/switch"
+awk -F, 'NR==2 && $5<4.99 {exit 1} NR==52 && !($5>0 && $5<0.1) {exit 1} END {if(NR!=122)exit 1}' "$tmp/switch"

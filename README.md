@@ -1,6 +1,6 @@
-# kairo（回路） v0.2.0
+# kairo（回路） v0.3.0
 
-Shiki で小規模な電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、独立電圧源・電流源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
+Shiki で小規模な電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立電圧源・電流源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
 
 [日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
 
@@ -64,7 +64,31 @@ RL out 0 1k
 
 - 1 ファイルに解析は 1 つ。先頭行も回路として読みます。自由形式のタイトル行を読み飛ばす場合は `./kairo --title file.cir` を使ってください。コメント行 `*`、行末の `;` と `$`、継続行 `+`、`.title`、`.end` に対応します。
 - 部品・節点・モデル名の大文字小文字は区別しません。接地は 0 または GND。倍率は T、G、MEG、K、M、U、N、P、F。**M はミリ、MEG はメガ**です。単位文字列を付けずに 1k、10u のように記述します。
-- SPICE のサブセットです。BJT、MOSFET、従属源、サブ回路、外部ファイルの読み込み、パラメータ式、制御ブロック、.print、.plot は未対応です。
+- SPICE のサブセットです。従属源、外部ファイルの読み込み、パラメータ式、制御ブロック、.print、.plot は未対応です。
+
+### トランジスタとサブ回路
+
+[日本語ガイド・CMOS の伝達特性](https://ks250206.github.io/kairo/devices.html)
+
+| 例題 | 解析内容 |
+| --- | --- |
+| [mosfet.cir](circuits/mosfet.cir) | NMOS のゲート電圧を掃引し、負荷抵抗で決まる出力を計算 |
+| [cmos.cir](circuits/cmos.cir) | NMOS と PMOS のインバータを 2 段接続。サブ回路の入れ子とローカルモデル |
+| [bjt.cir](circuits/bjt.cir) | NPN エミッタ接地増幅器の交流利得と位相 |
+| [pnp.cir](circuits/pnp.cir) | PNP の直流スイッチ特性 |
+| [switch.cir](circuits/switch.cir) | パルスで駆動した NPN と容量性負荷の過渡応答 |
+| [dividers.cir](circuits/dividers.cir) | 同じ分圧回路を異なる抵抗値で再利用 |
+
+```sh
+./kairo circuits/cmos.cir > cmos.csv
+./kairo circuits/bjt.cir > gain.csv
+./kairo circuits/switch.cir > switch.csv
+```
+
+- MOSFET は `M1 drain gate source bulk nch W=10u L=1u` の 4 端子です。NMOS・PMOS の Level 1 で VTO、KP、LAMBDA、GAMMA、PHI を指定できます。Shiki の `mosfet(d,g,s,bulk,pmos,vto,beta,lambda,gamma,phi)` には beta = KP × W/L を渡します。PMOS のしきい値は通常負です。
+- BJT は `Q1 collector base emitter np` の 3 端子です。NPN・PNP の Ebers–Moll モデルに IS、BF、BR、VAF を指定できます。Shiki では `bjt(c,b,e,pnp,saturation,bf,br,vaf)` を呼びます。VAF が 0 ならアーリー効果は無効です。
+- `.subckt 名前 端子... params: r=1k` から `.ends` までを定義し、`X1 節点... 名前 r=2k` で呼び出します。内部の `{r}` は指定値に置換されます。内部節点、素子、ローカルモデルはインスタンスごとに独立します。定義はトップレベルに置きます。呼び出しは最大 24 階層、展開時の文と呼び出しは合計 4096 件までです。
+- トランジスタは静的なモデルです。MOS のボディダイオード、素子内部の寄生容量、BJT の電荷蓄積は含みません。外付けの容量は過渡・交流解析に反映されます。
 
 ## 自分のプロジェクトで使う
 
@@ -87,15 +111,16 @@ fn main() -> Result[Unit, String] effects { Console } {
 }
 ```
 
-節点は接地 0 から連番で指定します。枝電流は部品配列の 0 始まりの添字で参照し、第 1 端子から第 2 端子へ流れる向きが正です。部品値は SI 単位（Ω、F、H、V、A）で渡します。
+節点は接地 0 から連番で指定します。枝電流は部品配列の 0 始まりの添字で参照し、2 端子素子は第 1 端子から第 2 端子へ流れる向きが正です。MOSFET はドレイン、BJT はコレクタへ流れ込む電流を返します。部品値は SI 単位（Ω、F、H、V、A）で渡します。
 
 - `dc(parts)` はコンデンサを開放、コイルを短絡として扱います。
-- `ac(parts, hz)` は電源値を実数フェーザとして、電圧と電流の実部 `re` と虚部 `im` を返します。
+- `ac(parts, hz)` は線形回路で電源値を実数フェーザとして、電圧と電流の実部 `re` と虚部 `im` を返します。
+- 非線形素子を含む交流解析には `small_signal(parts, bias, imaginary, hz)` を使います。bias は直流動作点、parts の電源値は交流の実部、imaginary は部品順の虚部です。
 - `step(parts, previous, seconds)` は後退オイラー法で 1 ステップ進めます。初期状態には `zero(parts)` または切り替え前の `dc` の結果を使えます。配線と部品の順番を保ち、各ステップの終端での電源値を渡してください。
 
 ## 計算方法と制約
 
-[ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組み、標準の `std.linalg.solve` で解きます。接地以外の節点数と部品数の和を N とすると、密行列のサイズは直流・過渡で N × N、交流で 2N × 2N です。ダイオードは 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。接合容量、降伏、直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
+[ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組み、標準の `std.linalg.solve` で解きます。接地以外の節点数、部品数、BJT 数の合計を N とすると、密行列のサイズは直流・過渡で N × N、交流で 2N × 2N です。ダイオードは 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。接合容量、降伏、直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
 
 解析関数は `Result` を返します。エラーが出たら接地、節点の欠番、理想電圧源の並列接続、直流でコンデンサにより孤立する節点を確認してください。[テスト](src/solver_test.shiki) には電力収支、直列 RLC 共振、充放電、特異な回路などの例があります。
 
@@ -109,4 +134,5 @@ fn main() -> Result[Unit, String] effects { Console } {
 sh tests/cli.sh
 # 次の比較だけ Python 3 と ngspice を使用
 python3 tests/compare_ngspice.py
+python3 tests/compare_devices.py
 ```

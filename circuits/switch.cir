@@ -1,0 +1,10 @@
+* Saturating NPN switch with capacitive load
+Vcc supply 0 5
+Vin in 0 PULSE(0 5 1u 1u 1u 5u 12u)
+Rb in base 10k
+Rc supply out 1k
+Cl out 0 1n
+Q1 out base 0 sw
+.model sw NPN (IS=1e-15 BF=100 BR=1)
+.tran 100n 12u
+.end

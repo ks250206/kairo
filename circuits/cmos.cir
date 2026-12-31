@@ -1,0 +1,16 @@
+* Two cascaded CMOS inverters
+Vdd supply 0 3.3
+Vin in 0 0
+Xbuf in out supply buffer
+.subckt buffer a y p
+Xfirst a mid p inv
+Xsecond mid y p inv
+.ends buffer
+.subckt inv a y p
+.model nch NMOS (LEVEL=1 VTO=0.6 KP=100u LAMBDA=0.04)
+.model pch PMOS (LEVEL=1 VTO=-0.6 KP=50u LAMBDA=0.04)
+Mn y a 0 0 nch W=5u L=1u
+Mp y a p p pch W=10u L=1u
+.ends inv
+.dc Vin 0 3.3 0.05
+.end

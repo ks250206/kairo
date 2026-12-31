@@ -1,3 +1,3 @@
-pub import solver.{Part, State, Phasor, resistor, capacitor, inductor, voltage, current, dc, zero, step, ac, diode, small_signal, with_source}
+pub import solver.{Part, State, Phasor, resistor, capacitor, inductor, voltage, current, dc, zero, step, ac, diode, mosfet, bjt, small_signal, with_source}
 pub import transient.{Drive, drive, Trace, transient}
 pub import netlist.{Deck, parse_netlist, spice_number, simulate}

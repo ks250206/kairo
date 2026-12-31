@@ -1,0 +1,188 @@
+// Flatten each X call with its own namespace. Keep source line numbers for errors.
+pub struct Statement { pub tokens: Array[String], pub line: Int, pub path: String }
+struct Definition { name: String, pins: Array[String], defaults: Map[String, String], body: Array[Statement] }
+
+fn index_of(items: Array[String], key: String) -> Int {
+  for i in 0..<items.len() { if items[i] == key {
+    return i
+  }
+  }
+  -1
+}
+
+// Subcircuit values are single tokens, never executable expressions.
+fn substitute(value: String, env: Map[String, String], at: String) -> Result[String, String] {
+  if value.starts_with("{") && value.ends_with("}") {
+    let key = value.slice(1, value.len() - 1).unwrap_or("")
+    return env.get(key).ok_or(at + "unknown parameter " + value)
+  }
+  Ok(value)
+}
+
+fn arguments(w: Array[String], at: String, env: Map[String, String], defaults: Map[String, String], call: Bool) -> Result[(Int, Map[String, String]), String] {
+  let mut end = w.len()
+  let mut values = defaults
+  let mut seen: Array[String] = []
+  for j in 1..<w.len() {
+    let pair = w[j].split("=")
+    if pair.len() > 1 || w[j] == "params:" {
+      if end == w.len() { end = j }
+      if w[j] == "params:" && j == end { continue }
+      if pair.len() != 2 || pair[0].is_empty() || pair[1].is_empty() || index_of(seen, pair[0]) >= 0 {
+        return Err(at + "invalid or duplicate parameter " + w[j])
+      }
+      if call && !defaults.get(pair[0]).is_some() {
+        return Err(at + "unknown override " + pair[0])
+      }
+      values = values.insert(pair[0], substitute(pair[1], env, at)?)
+      seen = seen.push(pair[0])
+    } else if j >= end {
+      return Err(at + "expected parameter=value")
+    }
+  }
+  Ok((end, values))
+}
+
+fn expand(body: Array[Statement], definitions: Array[Definition], path: String, stack: Array[String], pins: Array[String], nodes: Array[String], env: Map[String, String], budget: Int) -> Result[(Array[Statement], Int), String] {
+  let mut local: Array[String] = []
+  for rec in body {
+    let w = rec.tokens
+    if w[0] == ".model" && w.len() >= 3 { local = local.push(w[1]) }
+  }
+  let mut out: Array[Statement] = []
+  let mut calls: Array[String] = []
+  let mut left = budget
+  for rec in body {
+    let mut w = rec.tokens
+    let at = "line " + rec.line.to_string() + ": " + path
+    let name = w[0]
+    let kind = name.slice(0, 1).unwrap_or("")
+    if kind != "x" {
+      for j in 1..<w.len() { w[j] = substitute(w[j], env, at)? }
+    }
+    if kind == "." {
+      if !path.is_empty() {
+        if name != ".model" || w.len() < 3 {
+          return Err(at + "only models and circuit elements are allowed inside .subckt")
+        }
+        w[1] = path + w[1]
+      }
+    } else {
+      let mut end = w.len()
+      if kind == "x" {
+        for j in 1..<w.len() {
+          if w[j] == "params:" || w[j].split("=").len() > 1 { end = j
+            break
+          }
+        }
+      }
+      let count = if kind == "x" { end - 2 } else if kind == "m" { 4 } else if kind == "q" { 3 } else { 2 }
+      if count < 1 || w.len() < count + 2 {
+        return Err(at + "incomplete element " + name)
+      }
+      for j in 1..=count {
+        let pin = index_of(pins, w[j])
+        if pin >= 0 { w[j] = nodes[pin] }
+        else if w[j] != "0" && w[j] != "gnd" { w[j] = path + w[j] }
+      }
+      if kind == "x" {
+        if index_of(calls, name) >= 0 {
+          return Err(at + "duplicate instance " + name)
+        }
+        calls = calls.push(name)
+        let target = w[count + 1]
+        if index_of(stack, target) >= 0 {
+          return Err(at + "recursive subcircuit " + target)
+        }
+        if stack.len() >= 24 || left <= 0 {
+          return Err(at + "subcircuit expansion limit exceeded")
+        }
+        let mut found = false
+        for def in definitions {
+          if target == def.name {
+            if def.pins.len() != count {
+              return Err(at + "pin count mismatch for " + target)
+            }
+            let mut actual: Array[String] = []
+            for j in 1..=count { actual = actual.push(w[j]) }
+            let (_, bindings) = arguments(w, at, env, def.defaults, true)?
+            let (expanded, remain) = expand(def.body, definitions, path + name + ".", stack.push(target), def.pins, actual, bindings, left - 1)?
+            left = remain
+            for child in expanded { out = out.push(child) }
+            found = true
+            break
+          }
+        }
+        if !found {
+          return Err(at + "unknown subcircuit " + target)
+        }
+        continue
+      }
+      if (kind == "q" || kind == "m" || kind == "d") && index_of(local, w[count + 1]) >= 0 {
+        w[count + 1] = path + w[count + 1]
+      }
+    }
+    if left <= 0 {
+      return Err(at + "subcircuit expansion limit exceeded")
+    }
+    left -= 1
+    out = out.push(Statement { tokens: w, line: rec.line, path: path })
+  }
+  Ok((out, left))
+}
+
+pub fn flatten(records: Array[Statement]) -> Result[Array[Statement], String] {
+  let mut definitions: Array[Definition] = []
+  let mut top: Array[Statement] = []
+  let mut body: Array[Statement] = []
+  let mut pins: Array[String] = []
+  let mut current = ""
+  let empty: Map[String, String] = Map.new()
+  let mut defaults = empty
+  for rec in records {
+    let w = rec.tokens
+    let at = "line " + rec.line.to_string() + ": "
+    if w[0] == ".subckt" {
+      if w.len() < 3 || current != "" {
+        return Err(at + "expected .subckt name pin ... outside a definition")
+      }
+      current = w[1]
+      for def in definitions { if def.name == current {
+        return Err(at + "duplicate definition " + current)
+      }
+      }
+      pins = []
+      body = []
+      let (end, params) = arguments(w, at, empty, empty, false)?
+      defaults = params
+      if end <= 2 {
+        return Err(at + "missing subcircuit pins")
+      }
+      for j in 2..<end {
+        if w[j] == "0" || index_of(pins, w[j]) >= 0 {
+          return Err(at + "invalid or duplicate subcircuit pin " + w[j])
+        }
+        pins = pins.push(w[j])
+      }
+    } else if w[0] == ".ends" {
+      if current == "" || w.len() > 2 || (w.len() == 2 && current != w[1]) {
+        return Err(at + "unmatched .ends")
+      }
+      definitions = definitions.push(Definition { name: current, pins: pins, defaults: defaults, body: body })
+      current = ""
+    } else if current == "" { top = top.push(rec) }
+    else { body = body.push(rec) }
+  }
+  if current != "" {
+    return Err("missing .ends for " + current)
+  }
+  if definitions.len() == 0 {
+    for rec in top { if rec.tokens[0].starts_with("x") {
+      return Err("line " + rec.line.to_string() + ": unknown subcircuit")
+    }
+    }
+    return Ok(top)
+  }
+  let (flat, _) = expand(top, definitions, "", [], [], [], empty, 4096)?
+  Ok(flat)
+}

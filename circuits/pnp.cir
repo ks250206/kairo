@@ -1,0 +1,9 @@
+* PNP switch
+Vcc p 0 5
+Vb b 0 0
+Rb b x 10k
+Rc out 0 1k
+Q1 out x p sw
+.model sw PNP (IS=1e-15 BF=100 BR=1)
+.dc Vb 0 5 0.1
+.end

@@ -1,0 +1,11 @@
+* Independent instances with default and overridden values
+V1 supply 0 6
+X1 supply half 0 divider
+X2 supply third 0 divider top=2k
+.subckt divider p out n params: top=1k bottom=1k
+Ra p tap {top}
+Rb tap n {bottom}
+Rs tap out 1
+.ends divider
+.op
+.end
