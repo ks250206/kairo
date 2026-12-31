@@ -1,0 +1,8 @@
+* External macro in a noninverting feedback circuit
+.lib "amp.lib" typical
+Vin in 0 1
+X1 in fb out amp
+Rf out fb 10k
+Rg fb 0 10k
+.op
+.end

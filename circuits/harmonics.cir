@@ -1,0 +1,6 @@
+* Fundamental 1 V, second harmonic 50 mV, expected THD 5 %
+Bsig out 0 V={sin(2*pi*1k*time)+0.05*sin(2*pi*2k*time)}
+R1 out 0 1k
+.tran 15.625u 1m
+.four 1k v(out)
+.end

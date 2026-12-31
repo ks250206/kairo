@@ -97,3 +97,7 @@ td,dt{overflow-wrap:anywhere}
 nav{gap:9px}
 }
 @media(max-width:360px){h1{font-size:25px}}
+.launch{display:flex;gap:12px 24px;align-items:center;flex-wrap:wrap;margin:22px 0 8px}
+.launch a{font-weight:600;text-decoration:none}
+.launch a:first-child{color:white;background:var(--green);border-radius:8px;padding:10px 18px}
+.launch a:first-child:hover{background:#005446}

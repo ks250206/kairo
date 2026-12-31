@@ -1,3 +1,4 @@
+import spectrum as fft
 import measure as ms
 import expression as ex
 import hierarchy as h
@@ -13,7 +14,13 @@ pub struct Deck {
   pub imaginary: Array[F64],
   pub command: Array[String],
   pub line: Int,
+  pub temp: F64,
+  pub kf: Array[F64],
+  pub af: Array[F64],
   pub gear: Bool,
+  pub method: String,
+  pub initial: Array[Setting],
+  pub spectrum: Array[String],
   pub measures: Array[Array[String]],
 }
 
@@ -80,7 +87,7 @@ fn model(w: Array[String], line: Int) -> Result[Model, String] {
   else if kind != "d" {
     return Err(location(line) + "unknown model type " + kind)
   }
-  Ok(Model { name: w[1], kind: kind, values: parameters(w, 3, allowed, line)? })
+  Ok(Model { name: w[1], kind: kind, values: parameters(w, 3, allowed.push("kf").push("af"), line)? })
 }
 
 fn semiconductor(w: Array[String], pins: Array[Int], models: Array[Model], line: Int) -> Result[k.Part, String] {
@@ -121,7 +128,9 @@ fn semiconductor(w: Array[String], pins: Array[Int], models: Array[Model], line:
   Err(location(line) + "unknown model " + name)
 }
 
+pub struct Setting { pub field: String, pub index: Int, pub value: F64 }
 struct Source {
+  kind: String,
   bias: F64, real: F64, imag: F64, wave: Array[F64],
 }
 
@@ -130,6 +139,7 @@ fn source(w: Array[String], line: Int) -> Result[Source, String] {
   let mut ac = 0.0
   let mut phase = 0.0
   let mut wave: Array[F64] = []
+  let mut shape = ""
   let mut has_dc = false
   let mut has_ac = false
   let mut j = 3
@@ -139,17 +149,18 @@ fn source(w: Array[String], line: Int) -> Result[Source, String] {
       ac = number(w[j + 1], line)?
       has_ac = true
       j += 2
-      if j < w.len() && w[j] != "dc" && w[j] != "sin" && w[j] != "pulse" {
+      if j < w.len() && w[j] != "dc" && find(["sin", "pulse", "pwl", "exp", "sffm", "fm", "am"], w[j]) < 0 {
         phase = number(w[j], line)? * 0.017453292519943295
         j += 1
       }
-    } else if (key == "sin" || key == "pulse") && wave.len() == 0 {
-      let count = if key == "sin" { 3 } else { 7 }
+    } else if find(["sin", "pulse", "pwl", "exp", "sffm", "fm", "am"], key) >= 0 && wave.len() == 0 {
+      shape = key
+      let count = if key == "sin" { 3 } else if key == "pulse" { 7 } else if key == "pwl" { w.len() - j - 1 } else if key == "exp" { 6 } else { 5 }
       if j + count >= w.len() {
         return Err(location(line) + "incomplete " + key + " waveform")
       }
       for q in 1..=count { wave = wave.push(number(w[j + q], line)?) }
-      if !has_dc { dc = wave[0] }
+      if !has_dc { dc = tr.first(tr.waveform_drive(0, key, wave)?) }
       j += count + 1
     } else if !has_dc && (key == "dc" || j == 3) {
       if key == "dc" { j += 1 }
@@ -163,7 +174,7 @@ fn source(w: Array[String], line: Int) -> Result[Source, String] {
       return Err(location(line) + "unsupported or duplicate source field " + key)
     }
   }
-  Ok(Source { bias: dc, real: ac * phase.cos(), imag: ac * phase.sin(), wave: wave })
+  Ok(Source { kind: shape, bias: dc, real: ac * phase.cos(), imag: ac * phase.sin(), wave: wave })
 }
 
 // Keep braces intact while tokenizing device fields.
@@ -228,8 +239,20 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
   let mut statements: Array[h.Statement] = []
   let mut command: Array[String] = []
   let mut origin = 0
+  let mut defs: Array[ex.Function] = []
+  for raw in records {
+    if fields(raw)[0] == ".func" {
+      let f = ex.define(raw)?
+      for other in defs { if f.name == other.name {
+        return Err("duplicate function " + f.name)
+      }
+      }
+      defs = defs.push(f)
+    }
+  }
   for j in 0..<records.len() {
-    let record = protect(records[j])?
+    if fields(records[j])[0] == ".func" { continue }
+    let record = protect(ex.functions_in(records[j], defs)?)?
     let mut w = words(record)
     let line = numbers[j]
     if w.len() == 0 {
@@ -244,6 +267,10 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       w = fields(pair[0]).push(pair[1].trim())
     } else if w[0] == ".measure" || w[0] == ".meas" {
       w = fields(record.replace(" =", "=").replace("= ", "="))
+    } else if w[0] == ".ic" || w[0] == ".nodeset" {
+      if record.split("(").len() != record.split(")").len() {
+        return Err("invalid initial condition")
+      }
     } else if record.split("(").len() != record.split(")").len() || record.split(")").len() > 2 || record.split("(")[0].split(")").len() > 1 {
       return Err(location(line) + "invalid parentheses")
     }
@@ -261,19 +288,30 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
     statements = statements.push(h.Statement { tokens: w, line: line, path: "" })
   }
   let flat = h.flatten(statements)?
-  let mut gear = false
+  let mut method = "be"
+  let mut temp = 27.0
+  let mut spectrum: Array[String] = []
+  let mut initial: Array[Setting] = []
   let mut measures: Array[Array[String]] = []
   let mut models: Array[Model] = []
   for rec in flat {
     let w = rec.tokens
     let line = rec.line
     if w[0] == ".measure" || w[0] == ".meas" { measures = measures.push(w) }
+    else if w[0] == ".ic" || w[0] == ".nodeset" { continue }
+    else if w[0] == ".temp" && w.len() == 2 {
+      temp = number(w[1], line)?
+      if temp <= -273.15 {
+        return Err("temperature below absolute zero")
+      }
+    }
+    else if (w[0] == ".four" || w[0] == ".fft") && spectrum.len() == 0 { spectrum = w }
     else if w[0] == ".save" && w.len() == 2 && w[1] == "all" { continue }
     else if w[0] == ".options" || w[0] == ".option" {
-      if w.len() != 3 || w[1] != "method" || (w[2] != "gear" && w[2] != "gear2" && w[2] != "be") {
-        return Err(location(line) + "expected .options method=gear or method=be")
+      if w.len() != 3 || w[1] != "method" || find(["gear", "gear2", "be", "trap", "auto"], w[2]) < 0 {
+        return Err(location(line) + "expected .options method=gear, be, trap or auto")
       }
-      gear = w[2] != "be"
+      method = w[2]
     } else if w[0] == ".model" {
       let m = model(w, line)?
       for other in models { if other.name == m.name {
@@ -282,7 +320,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       }
       models = models.push(m)
     } else if w[0].starts_with(".") && w[0] != ".title" {
-      if w[0] != ".op" && w[0] != ".tran" && w[0] != ".ac" && w[0] != ".dc" {
+      if w[0] != ".op" && w[0] != ".tran" && w[0] != ".ac" && w[0] != ".dc" && w[0] != ".noise" && w[0] != ".tf" && w[0] != ".sens" {
         return Err(location(line) + "unsupported directive " + w[0])
       }
       if command.len() > 0 {
@@ -298,6 +336,8 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
   let mut drives: Array[tr.Drive] = []
   let mut signal: Array[k.Part] = []
   let mut imaginary: Array[F64] = []
+  let mut kf: Array[F64] = []
+  let mut af: Array[F64] = []
   let mut grounded = false
   let mut seen_names: Map[String, Int] = Map.new()
   // Resolve forward references to sensing sources and remote control nodes.
@@ -307,7 +347,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
   ids = ids.insert("0", 0)
   for rec in flat {
     let w = rec.tokens
-    if w[0].starts_with(".") { continue }
+    if w[0].starts_with(".") || w[0].starts_with("k") { continue }
     let kind = w[0].slice(0, 1).unwrap_or("")
     let count = if kind == "m" || kind == "e" || kind == "g" { 4 } else if kind == "q" { 3 } else { 2 }
     if w.len() < count + 2 {
@@ -327,7 +367,21 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
   for rec in flat {
     let w = rec.tokens
     let line = rec.line
-    if w[0].starts_with(".") { continue }
+    if w[0] == ".ic" || w[0] == ".nodeset" {
+      if w.len() < 4 || (w.len() - 1) % 3 != 0 {
+        return Err("expected V(node)=value")
+      }
+      let mut j = 1
+      while j < w.len() {
+        let idx = ids.get(w[j + 1]).ok_or("unknown initial node " + w[j + 1])?
+        if idx == 0 || w[j] != "v" {
+          return Err("expected non-ground voltage")
+        }
+        initial = initial.push(Setting { field: w[0], index: idx, value: number(w[j + 2], line)? })
+        j += 3
+      }
+    }
+    if w[0].starts_with(".") || w[0].starts_with("k") { continue }
     let name = rec.path + w[0]
     let kind = w[0].slice(0, 1).unwrap_or("")
     let count = if kind == "m" || kind == "e" || kind == "g" { 4 } else if kind == "q" { 3 } else { 2 }
@@ -356,7 +410,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       re = src.real
       im = src.imag
       if src.wave.len() > 0 {
-        match tr.drive(parts.len(), src.wave) {
+        match tr.waveform_drive(parts.len(), src.kind, src.wave) {
           Ok(d) => { drives = drives.push(d) },
           Err(msg) => {
             return Err(location(line) + msg)
@@ -389,15 +443,22 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
           e = if kind == "f" { k.cccs(a, b, sensor, gain) } else { k.ccvs(a, b, sensor, gain) }
         }
       } else if kind == "d" || kind == "q" || kind == "m" {
-        e = semiconductor(w, pins, models, line)?
+        e = k.at_temperature(semiconductor(w, pins, models, line)?, temp)?
       } else {
-        if w.len() != 4 {
+        let mut factor = 1.0
+        if w.len() >= 6 && w.len() <= 7 && kind == "r" && w[4] == "tc" {
+          let delta = temp - 27.0
+          factor += delta * number(w[5], line)?
+          if w.len() == 7 { factor += delta * delta * number(w[6], line)? }
+        } else if w.len() == 6 && (kind == "c" || kind == "l") && w[4] == "ic" {
+          initial = initial.push(Setting { field: kind, index: parts.len(), value: number(w[5], line)? })
+        } else if w.len() != 4 {
           return Err(location(line) + "unsupported parameters on " + name)
         }
         if kind != "r" && kind != "l" && kind != "c" {
           return Err(location(line) + "unsupported device " + name)
         }
-        let value = number(w[3], line)?
+        let value = number(w[3], line)? * factor
         if value <= 0.0 {
           return Err(location(line) + "expected positive component value")
         }
@@ -407,16 +468,52 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       }
       signal = signal.push(e)
     }
+    let mut flicker = 0.0
+    let mut exponent = 1.0
+    if kind == "d" || kind == "q" || kind == "m" {
+      for model in models {
+        if model.name == w[count + 1] {
+          flicker = model.values.get("kf").unwrap_or(0.0)
+          exponent = model.values.get("af").unwrap_or(1.0)
+        }
+      }
+    }
+    kf = kf.push(flicker)
+    af = af.push(exponent)
     imaginary = imaginary.push(im)
     seen_names = seen_names.insert(name, parts.len())
     names = names.push(name)
     parts = parts.push(e)
   }
+  for rec in flat {
+    let w = rec.tokens
+    if !w[0].starts_with("k") { continue }
+    if w.len() != 4 || seen_names.get(rec.path + w[0]).is_some() {
+      return Err(location(rec.line) + "expected unique K name, coil names and k")
+    }
+    let first = find(names, w[1])
+    let second = find(names, w[2])
+    let coefficient = number(w[3], rec.line)?
+    parts = k.couple(parts, first, second, coefficient)?
+    signal = k.couple(signal, first, second, coefficient)?
+    seen_names = seen_names.insert(rec.path + w[0], -1)
+  }
   if !grounded {
     return Err("missing ground node 0 or GND")
   }
   if command.len() == 0 { command = [".op"] }
-  Ok(Deck { parts: parts, nodes: nodes, names: names, drives: drives, ac_parts: signal, imaginary: imaginary, command: command, line: origin, gear: gear, measures: measures })
+  if spectrum.len() > 0 && (command[0] != ".tran" || measures.len() > 0) {
+    return Err("use .four or .fft with .tran, without .meas")
+  }
+  for item in initial {
+    if (item.field == "l" || item.field == "c") && (command[0] != ".tran" || command.len() != 4 || command[3] != "uic") {
+      return Err("element IC needs .tran ... UIC")
+    }
+  }
+  if measures.len() > 0 && (command[0] == ".tf" || command[0] == ".noise" || command[0] == ".sens") {
+    return Err("measurement requires .op, .dc, .tran or .ac")
+  }
+  Ok(Deck { temp: temp, kf: kf, af: af, initial: initial, spectrum: spectrum, method: method, parts: parts, nodes: nodes, names: names, drives: drives, ac_parts: signal, imaginary: imaginary, command: command, line: origin, gear: method == "gear" || method == "gear2", measures: measures })
 }
 
 fn header(deck: Deck, axis: String, ac: Bool) -> String {
@@ -462,7 +559,21 @@ fn ac_row(hz: F64, ph: k.Phasor) -> String {
 }
 
 fn ac_sweep(deck: Deck) -> Result[String, String] {
-  let w = deck.command
+  let mut w = deck.command
+  let noise = w[0] == ".noise"
+  let mut source = 0
+  let mut out = 0
+  if noise {
+    if w.len() != 8 || w[1] != "v" {
+      return Err("expected .noise V(out) Vin DEC count start stop")
+    }
+    source = find(deck.names, w[3])
+    out = find(deck.nodes, w[2])
+    if source < 0 || out <= 0 {
+      return Err("unknown noise input or output")
+    }
+    w = [".ac", w[4], w[5], w[6], w[7]]
+  }
   let at = location(deck.line)
   if w.len() != 5 || (w[1] != "lin" && w[1] != "oct" && w[1] != "dec") {
     return Err(at + "expected .ac LIN|DEC|OCT count start stop")
@@ -475,11 +586,11 @@ fn ac_sweep(deck: Deck) -> Result[String, String] {
   }
   let base = if w[1] == "dec" { 10.0 } else { 2.0 }
   let mut bias = k.zero(deck.parts)?
-  for e in deck.parts { if k.nonlinear(e) { bias = k.dc(deck.parts)?
+  for e in deck.parts { if k.nonlinear(e) { bias = initial_state(deck, false, false)?
     break
   }
   }
-  let mut rows = [header(deck, "frequency_Hz", true)]
+  let mut rows = [if noise { "frequency_Hz,output_V_per_sqrt_Hz,input_per_sqrt_Hz" } else { header(deck, "frequency_Hz", true) }]
   let mut j = 0
   while j < 100000 {
     let mut hz = start
@@ -489,7 +600,15 @@ fn ac_sweep(deck: Deck) -> Result[String, String] {
       hz = start * base.pow(j.to_f64() / count.to_f64())
       if hz > stop * (1.0 + 1e-12) { break }
     }
-    rows = rows.push(ac_row(hz, k.small_signal(deck.ac_parts, bias, deck.imaginary, hz)?))
+    if noise {
+      let point = k.response(deck.parts, bias, out, source, hz, deck.temp, deck.kf, deck.af)?
+      if point.gain == 0.0 {
+        return Err("zero noise gain")
+      }
+      rows = rows.push(hz.to_string() + "," + point.density.to_string() + "," + (point.density / point.gain).to_string())
+    } else {
+      rows = rows.push(ac_row(hz, k.small_signal(deck.ac_parts, bias, deck.imaginary, hz)?))
+    }
     j += 1
     if hz >= stop * (1.0 - 1e-12) || (w[1] == "lin" && j >= count) { break }
   }
@@ -505,9 +624,24 @@ pub fn waveform(deck: Deck, rtol: F64) -> Result[String, String] {
   let line = deck.line
   let at = location(line)
   if w[0] == ".op" && w.len() == 1 {
-    return Ok(header(deck, "", false) + "\n" + row(k.dc(deck.parts)?))
+    return Ok(header(deck, "", false) + "\n" + row(initial_state(deck, false, false)?))
   }
-  if w[0] == ".ac" {
+  if (w[0] == ".tf" && w.len() == 4 || w[0] == ".sens" && w.len() == 3) && w[1] == "v" {
+    let source = if w[0] == ".tf" { find(deck.names, w[3]) } else { -1 }
+    if w[0] == ".tf" && source < 0 {
+      return Err("unknown transfer source")
+    }
+    let point = k.response(deck.parts, initial_state(deck, false, false)?, find(deck.nodes, w[2]), source, 0.0, deck.temp, deck.kf, deck.af)?
+    if w[0] == ".tf" {
+      return Ok("gain,output_ohm\n" + point.gain.to_string() + "," + point.output_ohm.to_string())
+    }
+    let mut rows = ["part,dV_dvalue"]
+    for j in 0..<deck.parts.len() {
+      if find(["V", "I", "R"], deck.parts[j].kind) >= 0 { rows = rows.push(deck.names[j] + "," + point.sensitivity[j].to_string()) }
+    }
+    return Ok(rows.join("\n"))
+  }
+  if w[0] == ".ac" || w[0] == ".noise" {
     return ac_sweep(deck)
   }
   if w[0] == ".dc" && w.len() == 5 {
@@ -531,19 +665,42 @@ pub fn waveform(deck: Deck, rtol: F64) -> Result[String, String] {
     }
     let mut rows = [header(deck, "sweep_" + w[1], false)]
     let mut parts = deck.parts
+    let mut affine = true
+    for part in parts { if k.nonlinear(part) { affine = false } }
+    if affine && steps >= 2.0 {
+      let plan = k.prepare_sweep(parts, index)?
+      let mut q = 0
+      while q.to_f64() <= steps + 1e-12 * steps.max(1.0) {
+        let value = start + q.to_f64() * delta
+        rows = rows.push(value.to_string() + "," + row(k.sweep_at(plan, value)?))
+        q += 1
+      }
+      return Ok(rows.join("\n"))
+    }
     let mut j = 0
+    let mut hint = k.zero(parts)?
+    let mut v = hint.v
+    let mut seeded = false
+    for item in deck.initial {
+      if item.field == ".nodeset" { v[item.index] = item.value
+        seeded = true
+      }
+    }
+    hint = k.State { v: v, i: hint.i }
     while j.to_f64() <= steps + 1e-12 * steps.max(1.0) {
       let value = start + j.to_f64() * delta
       parts[index] = k.with_source(e, value)?
-      rows = rows.push(value.to_string() + "," + row(k.dc(parts)?))
+      if seeded { hint = k.dc_seed(parts, hint)? }
+      else { hint = k.dc(parts)? }
+      rows = rows.push(value.to_string() + "," + row(hint))
       j += 1
     }
     Ok(rows.join("\n"))
   } else if w[0] == ".tran" && (w.len() == 3 || (w.len() == 4 && w[3] == "uic")) {
     let interval = number(w[1], line)?
     let stop = number(w[2], line)?
-    let init = if w.len() == 4 { k.zero(deck.parts)? } else { k.dc(deck.parts)? }
-    let trace = tr.integrate(deck.parts, deck.drives, init, interval, stop, rtol, deck.gear)?
+    let init = initial_state(deck, true, w.len() == 4)?
+    let trace = tr.integrate_method(deck.parts, deck.drives, init, interval, stop, rtol, deck.method)?
     let mut rows = [header(deck, "time_s", false)]
     for j in 0..<trace.times.len() { rows = rows.push(trace.times[j].to_string() + "," + row(trace.states[j])) }
     Ok(rows.join("\n"))
@@ -555,8 +712,78 @@ pub fn waveform(deck: Deck, rtol: F64) -> Result[String, String] {
 /// Return the measurement summary if the deck requested it, otherwise the waveform.
 pub fn simulate(deck: Deck, rtol: F64) -> Result[String, String] {
   let csv = waveform(deck, rtol)?
+  let w = deck.spectrum
+  if w.len() > 0 {
+    let four = w[0] == ".four"
+    let j = if four { 2 } else { 1 }
+    if w.len() != j + 2 || (w[j] != "v" && w[j] != "i") {
+      return Err("expected .fft V(node) or .four frequency V(node)")
+    }
+    let f = if four { spice_number(w[1])? } else { 0.0 }
+    if four && f <= 0.0 {
+      return Err("expected positive fundamental")
+    }
+    let lines = csv.split("\n")
+    let column = find(lines[0].to_lower().split(","), w[j] + "(" + w[j + 1] + ")")
+    if column < 1 {
+      return Err("unknown spectrum signal")
+    }
+    let dt = spice_number(deck.command[1])?
+    if ((lines.len() - 2).to_f64() - spice_number(deck.command[2])? / dt).abs() > 1e-8 {
+      return Err("spectrum needs uniform intervals")
+    }
+    let mut samples: Array[F64] = []
+    for k in 1..<lines.len() - 1 { samples = samples.push(spice_number(lines[k].split(",")[column])?) }
+    return fft.analyze(samples, dt, f)
+  }
   if deck.measures.len() == 0 {
     return Ok(csv)
   }
   ms.report(csv, deck.command[0], deck.nodes, deck.names, deck.measures)
+}
+
+fn initial_state(deck: Deck, tran: Bool, uic: Bool) -> Result[k.State, String] {
+  if deck.initial.len() == 0 {
+    return if uic { k.zero(deck.parts) } else { k.dc(deck.parts) }
+  }
+  let empty = k.zero(deck.parts)?
+  let mut v = empty.v
+  let mut currents = empty.i
+  let mut parts = deck.parts
+  let mut fixed = Array.filled(v.len(), false)
+  fixed[0] = true
+  for setting in deck.initial {
+    let j = setting.index
+    if setting.field == ".nodeset" && !uic { v[j] = setting.value }
+    if setting.field == ".ic" && tran {
+      if fixed[j] {
+        return Err("duplicate initial voltage")
+      }
+      fixed[j] = true
+      v[j] = setting.value
+      if !uic {
+        parts = parts.push(k.voltage(j, 0, setting.value))
+        currents = currents.push(0.0)
+      }
+    }
+    if setting.field == "l" && uic { currents[j] = setting.value }
+  }
+  if uic {
+    for setting in deck.initial {
+      if setting.field != "c" { continue }
+      let cap = parts[setting.index]
+      if !fixed[cap.a] { v[cap.a] = v[cap.b] + setting.value }
+      else if !fixed[cap.b] { v[cap.b] = v[cap.a] - setting.value }
+      fixed[cap.a] = true
+      fixed[cap.b] = true
+      if (v[cap.a] - v[cap.b] - setting.value).abs() > 1e-12 {
+        return Err("conflicting capacitor IC")
+      }
+    }
+    return Ok(k.State { v: v, i: currents })
+  }
+  let point = k.dc_seed(parts, k.State { v: v, i: currents })?
+  let mut out = empty.i
+  for j in 0..<out.len() { out[j] = point.i[j] }
+  Ok(k.State { v: point.v, i: out })
 }

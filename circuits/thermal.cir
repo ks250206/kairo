@@ -1,0 +1,9 @@
+* 0.1 A through a 100 ohm heater. 1 V = 1 K rise, 1 A = 1 W.
+Iload 0 in 0.1
+Bres in 0 I={v(in)/(100*(1+0.004*v(rise)))}
+Bheat 0 rise I={v(in)*0.1}
+Rth rise 0 20
+Cth rise 0 0.5
+.options method=gear
+.tran 0.5 60 UIC
+.end

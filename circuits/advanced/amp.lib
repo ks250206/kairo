@@ -1,0 +1,8 @@
+* Small teaching macromodel. Port order: +, -, out
+.lib typical
+.subckt amp vp vn vo
+E1 a 0 vp vn 10k
+R1 a vo 10k
+C1 vo 0 10n
+.ends amp
+.endl typical

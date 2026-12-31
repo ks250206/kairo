@@ -1,0 +1,6 @@
+* lead-lag
+R1 in out 1k
+C1 in out 1u
+R2 out 0 1k
+.pz in 0 out 0 vol pz
+.end

@@ -297,3 +297,100 @@ pub fn voltage_gain(pos: Int, neg: Int, gain: F64) -> Array[Op] {
 pub fn current_gain(sensor: Int, gain: F64) -> Array[Op] {
   [reference(-1 - sensor), literal(gain), op("*")]
 }
+
+// Token-level macros, limited to braced expressions. Parenthesize each argument
+// and the result so a call cannot change its caller's precedence.
+pub struct Function { pub name: String, args: Array[String], body: Array[String] }
+pub fn define(line: String) -> Result[Function, String] {
+  let t = lex(line)?
+  if t.len() < 7 || t[2] != "(" {
+    return Err("expected .func name(args) {expression}")
+  }
+  let mut args: Array[String] = []
+  let mut j = 3
+  while j < t.len() && t[j] != ")" {
+    if j % 2 == 0 {
+      if t[j] != "," {
+        return Err("invalid argument list")
+      }
+    } else { args = args.push(t[j]) }
+    j += 1
+  }
+  if j % 2 != 0 || j + 1 >= t.len() {
+    return Err("invalid .func")
+  }
+  let mut body: Array[String] = []
+  for k in j + 1..<t.len() { body = body.push(t[k]) }
+  Ok(Function { name: t[1], args: args, body: body })
+}
+
+fn inline_calls(t: Array[String], functions: Array[Function], depth: Int) -> Result[String, String] {
+  if depth >= 16 {
+    return Err("recursive .func")
+  }
+  let mut j = 0
+  let mut result = ""
+  while j < t.len() {
+    let mut found = false
+    for f in functions {
+      if f.name != t[j] || t.get(j + 1).unwrap_or("") != "(" { continue }
+      j += 2
+      let mut level = 0
+      let mut args: Array[String] = []
+      let mut arg = ""
+      while j < t.len() {
+        let c = t[j]
+        if level == 0 && (c == "," || c == ")") {
+          if arg == "" {
+            return Err("empty argument")
+          }
+          args = args.push("(" + arg + ")")
+          arg = ""
+          if c == ")" { break }
+        } else {
+          if c == "(" { level += 1 }
+          if c == ")" { level -= 1 }
+          arg += c
+        }
+        j += 1
+      }
+      if j >= t.len() || args.len() != f.args.len() {
+        return Err("wrong arguments for " + f.name)
+      }
+      let mut expanded = ""
+      for word in f.body {
+        let mut value = word
+        for k in 0..<args.len() { if f.args[k] == word { value = args[k] } }
+        expanded += value
+        if expanded.len() > 8192 {
+          return Err("function expansion too large")
+        }
+      }
+      result += "(" + inline_calls(lex(expanded)?, functions, depth + 1)? + ")"
+      found = true
+      break
+    }
+    if !found { result += t[j] }
+    if result.len() > 8192 {
+      return Err("function expansion too large")
+    }
+    j += 1
+  }
+  Ok(result)
+}
+
+pub fn functions_in(line: String, defs: Array[Function]) -> Result[String, String] {
+  if defs.len() == 0 || !line.contains("{") {
+    return Ok(line)
+  }
+  let pieces = line.split("{")
+  let mut result = pieces[0]
+  for j in 1..<pieces.len() {
+    let pair = pieces[j].split("}")
+    if pair.len() != 2 {
+      return Err("unmatched braces")
+    }
+    result += "{" + inline_calls(lex(pair[0])?, defs, 0)? + "}" + pair[1]
+  }
+  Ok(result)
+}

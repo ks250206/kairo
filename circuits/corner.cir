@@ -1,0 +1,6 @@
+* Reusable two-argument expression
+.lib "lib/corners.lib" slow
+.func scaled(x,k) {x*k}
+V1 in 0 1
+R1 in 0 {scaled(1k,scale)}
+.end

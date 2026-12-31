@@ -16,7 +16,7 @@
 <main id="top">
 
 
-<div class="intro"><small>SWITCHING　 /　 KAIRO v0.5.0</small>
+<div class="intro"><small>SWITCHING　 /　 KAIRO v0.6.0</small>
 <h1>トランジスタがオフになるまで</h1>
 <p>飽和した NPN トランジスタは、ベース駆動を切っても、蓄積した電荷が抜けるまで電流を流し続けます。<br>下の例では、拡散電荷を考慮すると、出力が 2.5 V に戻る時刻が約 115 ns 遅れます。</p></div>
 <section class="scope" aria-label="NPN スイッチの出力電圧">
@@ -101,7 +101,7 @@ fn main() -&gt; Result[Unit, String] effects { Console } {
 </dl>
 <h3>モデルの範囲と検証</h3>
 <p>容量と走行時間の既定値は 0 です。接合容量は C(V) = C₀(1 − V / VJ)<sup>−M</sup> とし、順方向電圧が FC × VJ を超えた領域では容量を接線で延長します。FC の既定値は 0.5 です。過渡解析では電荷の差分を時間刻みで割り、交流解析では動作点の微分容量を使います。CSV の端子電流には変位電流を含みます。</p>
-<p>温度は 27 °C 固定です。MOS の反転層電荷の分配、ボディダイオードの逆回復・降伏、BJT の高注入効果と電流依存の走行時間は扱いません。結果はここに示したモデルの比較で、実部品の特性を保証するものではありません。</p>
+<p>この例の温度は 27 °C です。<a href="reference.html#batch">.temp で温度を指定</a>できます。MOS の反転層電荷の分配、ボディダイオードの逆回復・降伏、BJT の高注入効果と電流依存の走行時間は扱いません。結果はここに示したモデルの比較で、実部品の特性を保証するものではありません。</p>
 <p>Python 3 と ngspice があれば、次のコマンドで 4 回路の照合とグラフ用 CSV の生成を再現できます。</p>
 <pre><code>python3 tests/compare_charge.py storage.csv</code></pre>
 </section></article></main>

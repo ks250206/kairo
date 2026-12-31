@@ -1,0 +1,7 @@
+* 32 repeatable independent uniform trials of two 5% resistors
+.mc 32 1234 top 1k 0.05 bottom 1k 0.05
+V1 in 0 5
+R1 in out {top}
+R2 out 0 {bottom}
+.op
+.end

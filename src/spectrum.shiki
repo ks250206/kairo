@@ -1,0 +1,35 @@
+// Single-sided, peak amplitudes. Exclude the repeated period endpoint.
+pub fn analyze(samples: Array[F64], dt: F64, fundamental: F64) -> Result[String, String] {
+  let n = samples.len()
+  if n < 4 || n > 65536 || dt <= 0.0 || !dt.is_finite() || !fundamental.is_finite() || fundamental < 0.0 {
+    return Err("invalid spectrum length, interval or frequency")
+  }
+  let bin = 1.0 / (dt * n.to_f64())
+  let target = fundamental / bin
+  if target > 0.0 && (target < 0.99999999 || target > n.to_f64() / 2.0 || (target - (target + 0.5).floor()).abs() > 1e-8) {
+    return Err(".four needs a whole number of periods below Nyquist")
+  }
+  let coeff = samples.rfft()?
+  let mut base = 0.0
+  let mut sum = 0.0
+  let mut rows = ["frequency_Hz,amplitude"]
+  for j in 0..<coeff.len() {
+    let order = if target > 0.0 { (j.to_f64() / target + 0.5).floor() } else { 0.0 }
+    if target > 0.0 && (j.to_f64() - order * target).abs() > 1e-7 { continue }
+    let weight = if j == 0 || j * 2 == n { 1.0 } else { 2.0 }
+    let amplitude = coeff[j].abs() * weight / n.to_f64()
+    if order == 1.0 { base = amplitude }
+    if order >= 2.0 { sum += amplitude * amplitude }
+    rows = rows.push((j.to_f64() * bin).to_string() + "," + amplitude.to_string())
+  }
+  if target == 0.0 {
+    return Ok(rows.join("\n"))
+  }
+  if base <= 0.0 {
+    return Err("zero fundamental")
+  }
+  let thd = (100.0 * sum.sqrt() / base).to_string()
+  let mut out = [rows[0] + ",thd_percent"]
+  for j in 1..<rows.len() { out = out.push(rows[j] + "," + thd) }
+  Ok(out.join("\n"))
+}

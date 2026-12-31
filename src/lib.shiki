@@ -1,4 +1,7 @@
-pub import solver.{Part, vcvs, vccs, cccs, ccvs, behavioral, State, Phasor, resistor, capacitor, inductor, voltage, current, dc, zero, step, gear_step, ac, diode, mosfet, bjt, mos_parasitics, mos_sidewalls, diode_storage, bjt_storage, small_signal, with_source}
-pub import transient.{Drive, drive, Trace, transient, integrate}
+pub import solver.{Part, couple, at_temperature, trap_step, dc_seed, vcvs, vccs, cccs, ccvs, behavioral, State, Phasor, resistor, capacitor, inductor, voltage, current, dc, zero, step, gear_step, ac, diode, mosfet, bjt, mos_parasitics, mos_sidewalls, diode_storage, bjt_storage, small_signal, with_source}
+pub import transient.{Drive, waveform_drive, integrate_method, drive, Trace, transient, integrate}
 pub import netlist.{Deck, parse_netlist, spice_number, waveform, simulate}
 pub import include.{expand_includes}
+pub import experiment.{run_netlist, run_cases, cases, Case}
+pub import spectrum.{analyze}
+pub import solver.{Sweep, prepare_sweep, sweep_at, Response, response}

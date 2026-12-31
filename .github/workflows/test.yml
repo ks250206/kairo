@@ -1,7 +1,7 @@
 name: Shiki circuit tests
 on:
   push:
-    paths: ['kairo', 'cli/**', 'tests/**', 'circuits/**', 'src/**', 'examples/**', 'shiki.toml', '.github/workflows/test.yml']
+    paths: ['web/**', 'kairo', 'cli/**', 'tests/**', 'circuits/**', 'src/**', 'examples/**', 'shiki.toml', '.github/workflows/test.yml']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -31,6 +31,10 @@ jobs:
             (cd "examples/$model" && shiki --frontend stage0 run > "$RUNNER_TEMP/$model.out")
             test -s "$RUNNER_TEMP/$model.out"
           done
+      - name: Check browser exports
+        run: |
+          sh web/build.sh
+          node tests/web.mjs
       - name: Exercise file, stdin and error paths
         run: sh tests/cli.sh
       - name: Cross-check circuits and measurements against ngspice
@@ -41,3 +45,4 @@ jobs:
           python3 tests/compare_devices.py
           python3 tests/compare_charge.py
           python3 tests/compare_analysis.py
+          python3 tests/release.py

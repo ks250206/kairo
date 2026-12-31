@@ -26,10 +26,19 @@ async fn expand(text: String, base: String, active: Array[String]) -> Result[Str
   for raw in text.lines() {
     let line = raw.trim().replace("\t", " ")
     let key = line.split(" ")[0].to_lower()
-    if key != ".include" && key != ".inc" { output = output.push(raw)
+    if key != ".include" && key != ".inc" && key != ".lib" { output = output.push(raw)
       continue
     }
     let mut name = line.slice(key.len(), line.len()).unwrap_or("").split(";")[0].split("$")[0].trim()
+    let mut section = ""
+    if key == ".lib" {
+      let items = name.split(" ")
+      if items.len() < 2 {
+        return Err("expected .lib file section")
+      }
+      section = items[items.len() - 1].to_lower()
+      name = name.slice(0, name.len() - section.len()).unwrap_or("").trim()
+    }
     if name.len() >= 2 && ((name.starts_with("\"") && name.ends_with("\"")) || (name.starts_with("'") && name.ends_with("'"))) {
       name = name.slice(1, name.len() - 1).unwrap_or("")
     }
@@ -45,7 +54,7 @@ async fn expand(text: String, base: String, active: Array[String]) -> Result[Str
     let mut parent = ""
     for j in 0..<parts.len() - 1 { parent += parts[j] + "/" }
     let contents = await Fs.read_text(path)?
-    let included = await expand(contents, parent, active.push(path))?
+    let included = await expand(select_section(contents, section)?, parent, active.push(path))?
     output = output.push(included)
   }
   Ok(output.join("\n"))
@@ -53,4 +62,21 @@ async fn expand(text: String, base: String, active: Array[String]) -> Result[Str
 
 pub async fn expand_includes(text: String) -> Result[String, String] effects { Async, FileSystem } {
   await expand(text, "", [])
+}
+
+fn select_section(text: String, name: String) -> Result[String, String] {
+  if name == "" {
+    return Ok(text)
+  }
+  let mut body: Array[String] = []
+  let mut inside = false
+  for raw in text.lines() {
+    let w = raw.trim().to_lower().replace("\t", " ").split(" ").iter().filter(fn(s: String) { !s.is_empty() }).collect()
+    if w.len() >= 2 && w[0] == ".lib" && w[1] == name { inside = true }
+    else if inside && w.len() > 0 && w[0] == ".endl" {
+      return Ok(body.join("\n"))
+    }
+    else if inside { body = body.push(raw) }
+  }
+  Err("missing or unterminated .lib section " + name)
 }

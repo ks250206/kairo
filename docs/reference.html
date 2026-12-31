@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kairo（回路）｜Studio と v0.6 の解析機能</title>
+<meta name="description" content="純 Shiki の電子回路シミュレーションライブラリ kairo。回路図の作成、温度・公差・雑音・高調波の解析、外部モデルの使い方。">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><nav>
+<a class="logo" href="./"><svg width="36" height="32" viewBox="0 0 36 32" aria-hidden="true"><path d="M0 17H7L12 5L19 27L25 11L29 17H36" stroke="currentColor" stroke-width="3" fill="none"/></svg>kairo</a>
+<a href="#batch">掃引</a><a href="#analysis">解析</a><a href="#models">モデル</a><a href="#api">API</a>
+</nav></header>
+<main>
+<div class="intro"><small>REFERENCE　 /　 KAIRO v0.6.0</small>
+<h1>回路を描いて、条件を変えてみる</h1>
+<p>抵抗の公差や温度で、出力はどれだけ変わるでしょうか。<br>ブラウザだけで始められる Studio と、外部ファイルを扱える CLI の使い方を紹介します。</p>
+<div class="launch"><a href="studio.html">▶　Studio を開く</a><a href="spice.html#run">CLI の準備 →</a></div></div>
+<article>
+<section id="web"><small>01　 /　 STUDIO</small><h2>波形を見ながら回路図を編集する</h2>
+<p>Studio を開くと、RC 回路の出力が表示されます。抵抗 R1 を選んで値を <code>1k</code> から <code>2k</code> に変え、「解析する」を押してください。1.25 ms での出力が約 3.39 V から 2.17 V に下がります。グラフ下のスライダーで時刻を動かし、信号の一覧で別の端子や電流に切り替えられます。</p>
+<dl>
+<dt>部品と配線</dt><dd>R・C・L・独立電源・ダイオード・接地を追加し、ドラッグで配置します。丸い端子を順に押して配線します。線を選んで削除すると接続が外れます。交差しただけの線は接続されません。接地は全て同じ節点です。</dd>
+<dt>保存と再開</dt><dd>回路図は配置と配線を含む JSON、SPICE タブは .cir で保存します。「開く」から読み戻せます。回路例に切り替える前に手元の回路を保存してください。</dd>
+<dt>SPICE テキスト</dt><dd>回路図からネットリストを生成し、トランジスタやサブ回路などを追記できます。テキストから回路図への逆変換はありません。外部ファイルを参照する場合は CLI を使ってください。</dd>
+<dt>出力</dt><dd>波形はグラフ、動作点や複数条件は表で表示します。CSV には全行を保存します。ブラウザでは計算を 60 秒で打ち切ります。大きな回路は CLI で実行してください。</dd>
+</dl>
+</section>
+<section id="batch"><small>02　 /　 SWEEPS</small><h2>抵抗の公差と温度を振る</h2>
+<p>下の回路を Studio の SPICE タブに貼るか、CLI で <code>./kairo circuits/tolerance.cir</code> を実行します。上側の抵抗 3 通りと温度 2 通りの組み合わせで、6 行の CSV を返します。</p>
+<pre><code>.param top=1k bottom=1k
+.step param top list 900 1k 1100
+.temp 27 77
+V1 in 0 5
+R1 in out {top} TC=0.002
+R2 out 0 {bottom}
+.op
+.end</code></pre>
+<p>公称 1 kΩ では出力が 27 °C で 2.5 V、77 °C で約 2.381 V です。抵抗の温度係数は <code>TC=一次係数,二次係数</code> の順で、R = R₀(1 + TC₁ ΔT + TC₂ ΔT²)、ΔT = T − 27 °C とします。</p>
+<p>半導体の温度補正は、シリコンのバンドギャップ 1.11 eV と XTI = 3 を使う飽和電流、熱電圧、MOS の移動度の簡易モデルです。接合容量やしきい値の温度変化は含みません。自己発熱を扱う<a href="https://github.com/ks250206/kairo/blob/main/circuits/thermal.cir">熱連成の例</a>では電力 1 W を電流 1 A、温度上昇 1 K を電圧 1 V に対応させ、抵抗値に帰還させます。</p>
+<h3>乱数を使ったモンテカルロ解析</h3>
+<pre><code>.mc 32 1234 top 1k 0.05 bottom 1k 0.05
+V1 in 0 5
+R1 in out {top}
+R2 out 0 {bottom}
+.op
+.end</code></pre>
+<p>kairo 独自の <code>.mc</code> は試行数、乱数シード、変数名・公称値・相対公差の組を取ります。上の例では各抵抗を独立に 950〜1,050 Ω の一様分布から選びます。シードは 1〜2,147,483,646 の整数で、同じシードなら同じ順序で再現できます。</p>
+<p><code>.step param top 900 1100 50</code> は 50 Ω 刻みです。掃引の組み合わせは全体で 4,096 条件までです。CLI では <code>./kairo --jobs 4 circuits/monte.cir</code> で条件を分けて並列実行できます。</p>
+</section>
+<section id="analysis"><small>03　 /　 ANALYSIS</small><h2>目的に合う解析を選ぶ</h2>
+<dl>
+<dt>.noise V(out) V1 DEC 10 1 10k</dt><dd>出力と入力換算の雑音密度を求めます。出力単位は V/√Hz。入力単位は電圧源なら V/√Hz、電流源なら A/√Hz です。R は 4kT/R、D と BJT は主枝電流の 2q|I|、MOS は 4kT × 2|gm|/3 を電流雑音のパワー密度とします。半導体では KF × |I|<sup>AF</sup> / f を加算します。独立な雑音源を仮定し、ベース電流雑音や相関は含みません。</dd>
+<dt>.tf V(out) V1</dt><dd>直流動作点での微小信号利得と出力抵抗を返します。等しい 1 kΩ の分圧器なら 0.5 と 500 Ω です。</dd>
+<dt>.sens V(out)</dt><dd>各抵抗・独立源の値に対する直流出力電圧の偏微分を返します。抵抗の単位は V/Ω です。</dd>
+<dt>.fft V(out) ／ .four 1k V(out)</dt><dd>.tran と一緒に使います。実数 FFT から片側ピーク振幅を求めます。.four は基本周波数と高調波を抽出し、ナイキスト周波数までの第 2 次以上の振幅の二乗和平方根を基本波振幅で割った THD を % で返します。I(部品名) も指定できます。</dd>
+</dl>
+<p>スペクトル解析では終端を除く等間隔の 4〜65,536 点を使います。窓は矩形です。.four では観測期間が基本波周期の整数倍になるようにし、.meas とは別に実行します。<a href="https://github.com/ks250206/kairo/blob/main/circuits/harmonics.cir">高調波の例</a>は 1 kHz の基本波 1 V に 2 kHz の 50 mV を加え、THD 5% が得られます。</p>
+</section>
+<section id="transient"><small>04　 /　 TRANSIENT</small><h2>初期状態と過渡応答</h2>
+<pre><code>V1 in 0 PWL(0 0 1m 5 2m 0)
+R1 in out 1k
+C1 out 0 1u IC=1
+.options method=auto
+.tran 10u 2m UIC
+.end</code></pre>
+<p>UIC は直流動作点を省略します。コンデンサの IC は端子間電圧、コイルの IC は電流で、いずれも UIC と組み合わせます。<code>.ic V(out)=1</code> は節点の初期電圧です。UIC なしでは初期の直流計算でだけ電圧を固定します。<code>.nodeset V(out)=1</code> は直流反復の初期推定に使います。</p>
+<p>積分法は be（既定）、gear、trap、auto から選べます。auto では非線形回路に Gear、線形回路に台形則を使います。起動時と波形の折れ点直後は後退オイラー法を使います。半導体の電荷を設定した回路には gear または be を使ってください。</p>
+<dl>
+<dt>PWL(t₁ v₁ t₂ v₂ …)</dt><dd>時刻は昇順。点間は線形補間し、範囲外では端の値を保ちます。電源の行の最後に指定します。</dd>
+<dt>EXP(v₁ v₂ td₁ τ₁ td₂ τ₂)</dt><dd>指数関数で立ち上がり、立ち下がります。時定数と遅延は秒です。</dd>
+<dt>SFFM(offset amplitude carrier index modulation)</dt><dd>単一周波数の FM。FM という別名も使えます。周波数は Hz です。</dd>
+<dt>AM(amplitude offset modulation carrier delay)</dt><dd>遅延後に、変調信号とオフセットの和を振幅と搬送波に掛けます。</dd>
+<dt>K1 L1 L2 0.99</dt><dd>相互インダクタンス M = k√(L₁ L₂)。両コイルの第 1 端子をドット側とし、|k| ≤ 1 です。K 自体は追加の電流列を持ちません。</dd>
+</dl>
+</section>
+<section id="models"><small>05　 /　 MODELS</small><h2>外部モデルと ngspice 連携</h2>
+<pre><code>.lib "lib/corners.lib" slow
+.func scaled(x,k) {x*k}
+V1 in 0 1
+R1 in 0 {scaled(1k,scale)}
+.end</code></pre>
+<p><code>./kairo circuits/corner.cir</code> は slow セクションを選び、scale = 1.2 を使います。.lib は .include と同じディレクトリ制限で読み込みます。.func はトップレベルで定義し、引数付きの関数を波括弧の式で使います。</p>
+<p>モデルファイルを使うには、<a href="https://github.com/ks250206/kairo/blob/main/circuits/advanced/feedback.cir">負帰還アンプの例</a>のように .lib または .include で読み込み、.subckt と同じ端子順で X 素子を配置します。メーカー提供のモデルは型番と端子順、必要な SPICE 方言を確認してください。</p>
+<p>Python 3.10 以降と ngspice があれば、信頼できるローカル回路を <code>--engine ngspice</code> で処理できます。外部プログラムを起動する機能です。Shiki でファイルと掃引を展開し、ngspice の解析結果を変換します。標準エンジンとは出力点や列名が異なります。</p>
+<pre><code>./kairo --engine ngspice circuits/advanced/models.cir
+./kairo --engine ngspice circuits/advanced/leadlag.cir</code></pre>
+<table><thead><tr><th>回路例</th><th>確認できること</th></tr></thead><tbody>
+<tr><td>models.cir</td><td>MOS Level 2/3、BSIM4、Gummel–Poon BJT の直流掃引</td></tr>
+<tr><td>switches.cir</td><td>SW と CSW の電圧・電流制御とヒステリシス</td></tr>
+<tr><td>mixed.cir</td><td>クロック、NOT・AND・OR、スイッチで構成した D フリップフロップと RC 負荷</td></tr>
+<tr><td>line.cir</td><td>50 Ω の無損失伝送線路を 5 ns で伝わるパルス</td></tr>
+<tr><td>leadlag.cir</td><td>.pz で極 −2,000 rad/s、零点 −1,000 rad/s を確認</td></tr>
+</tbody></table>
+<p><a href="https://github.com/ks250206/kairo/tree/main/circuits/advanced">外部エンジンの回路例一覧 ↗</a></p>
+<p>1 回路につき 1 解析です。.control や暗号化モデル、独自構文は対象外です。複数の解析結果を含む RAW は変換時に先頭のプロットを使います。ngspice で .meas 付き回路の波形を得る場合は --wave を付けてください。標準 CLI の測定・FFT は Shiki で実行します。</p>
+</section>
+<section id="api"><small>06　 /　 API</small><h2>入出力と Shiki API</h2>
+<pre><code>./kairo --format json circuits/monte.cir &gt; trials.json
+./kairo --format raw circuits/filter.cir &gt; filter.raw
+./kairo --format svg --trace 'V(out)_mag' circuits/filter.cir &gt; filter.svg
+./kairo --kicad circuits/divider.xml | ./kairo -</code></pre>
+<p>これらのオプションには Python 3.10 以降を使います。JSON は columns と rows の配列です。SVG・ASCII RAW は単一条件で使います。KiCad の XML ネットリスト変換は R・L・C・V・I のピン 1 と 2、GND 接地に対応します。半導体を含む場合は KiCad 側で SPICE に書き出してください。</p>
+<dl>
+<dt>run_netlist(text, rtol, wave)</dt><dd>展開済みのテキストから掃引も含め CSV を返す入口です。wave が true なら測定・FFT より波形を優先します。ファイルを開く場合は先に await expand_includes(text) を呼びます。</dd>
+<dt>prepare_sweep(parts, index) / sweep_at(plan, amplitude)</dt><dd>線形回路の疎行列 LU 分解を一度行い、切片と単位応答を再利用します。index は独立電源の部品番号です。回路構成や部品定数を変えた場合は再作成します。</dd>
+<dt>couple(parts, first, second, coefficient)</dt><dd>2 本のコイルを結合した部品配列を返します。部品番号は 0 始まりです。</dd>
+<dt>integrate_method(parts, drives, initial, interval, stop, rtol, method)</dt><dd>積分法を文字列で選びます。従来の transient と integrate も利用できます。</dd>
+</dl>
+<h3>検証結果</h3>
+<p>ngspice 44.2 と比較した出力雑音密度の最大相対差は 41 点で 1.74 × 10⁻⁷、トランスの出力振幅は 16 点で 4.45 × 10⁻¹⁶ 未満でした。これらは収録した回路での比較値です。モデル全体の精度や実部品との一致を保証するものではありません。</p>
+<pre><code>shiki --frontend stage0 test --timeout-ms 180000
+python3 tests/release.py
+sh web/build.sh
+node tests/web.mjs</code></pre>
+</section></article></main>
+<footer><a href="./">← ガイドのトップ</a><a href="studio.html">Studio を開く →</a></footer>
+</body></html>

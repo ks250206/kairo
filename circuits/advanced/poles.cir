@@ -1,0 +1,5 @@
+* Single pole, s = -1000 rad/s
+R1 in out 1k
+C1 out 0 1u
+.pz in 0 out 0 vol pol
+.end

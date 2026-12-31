@@ -1,0 +1,18 @@
+* Positive-edge D flip-flop, master/slave sample-and-hold switches
+Vclk clk 0 PULSE(0 1 1u 10n 10n 1u 2u)
+Vdata data 0 PULSE(0 1 0.5u 10n 10n 1.5u 4u)
+Bnot inv 0 V=1-v(clk)
+.model gate SW(RON=1 ROFF=1T VT=0.6 VH=0.01)
+Sm data master inv 0 gate
+Cm master 0 50p
+Rm master 0 1G
+Ss master held clk 0 gate
+Ch held 0 1p
+Rh held 0 1G
+Bout q 0 V=0.5+0.5*tanh(30*(v(held)-0.5))
+Band both 0 V=min(v(clk),v(q))
+Bor either 0 V=max(v(clk),v(q))
+R1 q out 1k
+C1 out 0 200p
+.tran 20n 4u
+.end

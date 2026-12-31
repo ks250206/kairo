@@ -1,0 +1,6 @@
+.lib slow
+.param scale=1.2
+.endl slow
+.lib fast
+.param scale=0.8
+.endl fast

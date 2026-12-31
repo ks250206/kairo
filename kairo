@@ -7,15 +7,28 @@ usage() {
   --rtol N      Relative tolerance for .tran (0 < N < 1)
   -             Read the netlist from stdin
 Includes are relative to the including file, inside the input directory.
-Output: CSV on stdout. One .op, .dc, .ac or .tran analysis.'
+Output is CSV. Optional tools (Python 3.10+):
+  --engine shiki|ngspice  Explicit ngspice mode for trusted local models
+  --format csv|json|raw|svg [--trace NAME]
+  --jobs N      Run .step or .mc cases concurrently
+  --kicad       Convert KiCad XML netlist to SPICE on stdout'
 }
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+for arg in "$@"; do
+  case "$arg" in
+    --engine|--format|--trace|--jobs|--kicad|--engine=*|--format=*|--trace=*|--jobs=*) exec python3 "$root/cli/tools.py" "$@" ;;
+    --) break ;;
+  esac
+done
 title=no
 wave=
+batch=
 tol=0.001
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --chunk) batch=--chunk; shift ;;
+    --cases) batch=--cases; shift ;;
     --wave) wave=--wave; shift ;;
     --title) title=yes; shift ;;
     --rtol) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; tol=$2; shift 2 ;;
@@ -39,7 +52,7 @@ base=$(CDPATH='' cd -- "$basedir" && pwd -P)
 escaped=$(printf '%s' "$base" | sed 's/[\\"]/\\&/g')
 printf '{"files":{"root":"%s","allow":["read"]}}\n' "$escaped" > "$work/policy.json"
 run_kairo() {
-  shiki --frontend stage0 run "$root/cli" --policy "$work/policy.json" --stdin -- --rtol "$tol" ${wave:+"$wave"}
+  shiki --frontend stage0 run "$root/cli" --policy "$work/policy.json" --stdin -- --rtol "$tol" ${wave:+"$wave"} ${batch:+"$batch"}
 }
 if [ "$title" = yes ]; then
   IFS= read -r first || exit 2

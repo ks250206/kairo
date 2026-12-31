@@ -1,0 +1,9 @@
+* Tolerance and temperature sweep
+.param top=1k bottom=1k
+.step param top list 900 1k 1100
+.temp 27 77
+V1 in 0 5
+R1 in out {top} TC=0.002
+R2 out 0 {bottom}
+.op
+.end

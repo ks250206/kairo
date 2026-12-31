@@ -27,7 +27,79 @@ pub fn drive(index: Int, wave: Array[F64]) -> Result[Drive, String] {
 }
 
 // Value and time to next corner. Bound sine steps even if sample times alias.
+// Tagged arrays distinguish PWL, EXP, SFFM and AM from the original SIN/PULSE API.
+// The leading tags are internal and never taken from the SPICE argument list.
+pub fn waveform_drive(index: Int, kind: String, values: Array[F64]) -> Result[Drive, String] {
+  if kind == "sin" || kind == "pulse" {
+    return drive(index, values)
+  }
+  for x in values { if !x.is_finite() {
+    return Err("invalid waveform parameter")
+  }
+  }
+  let mut tag = 0.0
+  if kind == "pwl" {
+    if values.len() < 4 || values.len() % 2 != 0 {
+      return Err("expected PWL time/value pairs")
+    }
+    for j in 0..<values.len() {
+      if j % 2 == 0 && (values[j] < 0.0 || (j > 0 && values[j] <= values[j - 2])) {
+        return Err("PWL times must increase")
+      }
+    }
+    tag = 1.0
+  } else if kind == "exp" {
+    if values.len() != 6 || values[2] < 0.0 || values[4] < values[2] || values[3] <= 0.0 || values[5] <= 0.0 {
+      return Err("invalid EXP timing")
+    }
+    tag = 2.0
+  } else if kind == "sffm" || kind == "fm" || kind == "am" {
+    if values.len() != 5 || values[2] <= 0.0 || (kind == "am" && (values[3] <= 0.0 || values[4] < 0.0)) || (kind != "am" && values[4] <= 0.0) {
+      return Err("invalid modulation timing")
+    }
+    tag = if kind == "am" { 4.0 } else { 3.0 }
+  } else {
+    return Err("unsupported waveform")
+  }
+  let mut encoded = [tag, 0.0, 0.0, 0.0]
+  for x in values { encoded = encoded.push(x) }
+  Ok(Drive { index: index, wave: encoded })
+}
+
+pub fn first(d: Drive) -> F64 { sample(d.wave, 0.0).0 }
 fn sample(w: Array[F64], t: F64) -> (F64, F64) {
+  if w.len() >= 8 {
+    if w[0] == 1.0 {
+      for j in 4..<w.len() {
+        if j % 2 == 0 && w[j] > t {
+          if j == 4 {
+            return (w[5], w[j] - t)
+          }
+          let f = (t - w[j - 2]) / (w[j] - w[j - 2])
+          return (w[j - 1] + f * (w[j + 1] - w[j - 1]), w[j] - t)
+        }
+      }
+      return (w[w.len() - 1], 1e100)
+    }
+    if w[0] == 2.0 {
+      if t < w[6] {
+        return (w[4], w[6] - t)
+      }
+      let up = 1.0 - ((w[6] - t) / w[7]).exp()
+      let down = 1.0 - ((w[8] - t).min(0.0) / w[9]).exp()
+      let cap = if t < w[8] { w[8] - t } else { 1e100 }
+      return (w[4] + (w[5] - w[4]) * (up - down), cap)
+    }
+    let tau = 6.283185307179586
+    if w[0] == 3.0 {
+      return (w[4] + w[5] * (tau * w[6] * t + w[7] * (tau * w[8] * t).sin()).sin(), 0.05 / (w[6] + (1.0 + w[7].abs()) * w[8]))
+    }
+    if t < w[8] {
+      return (0.0, w[8] - t)
+    }
+    let phase = tau * (t - w[8])
+    return (w[4] * (w[5] + (phase * w[6]).sin()) * (phase * w[7]).sin(), 0.05 / (w[6] + w[7]))
+  }
   if w.len() == 3 {
     return (w[0] + w[1] * (6.283185307179586 * w[2] * t).sin(), 0.05 / w[2])
   }
@@ -103,7 +175,12 @@ pub fn transient(parts: Array[k.Part], drives: Array[Drive], initial: k.State, i
   integrate(parts, drives, initial, interval, stop, rtol, false)
 }
 
-fn trial(mid: Array[k.Part], last: Array[k.Part], state: k.State, older: k.State, previous: F64, h: F64, gear: Bool) -> Result[(k.State, k.State), String] {
+fn trial(mid: Array[k.Part], last: Array[k.Part], state: k.State, older: k.State, previous: F64, h: F64, gear: Bool, trap: Bool) -> Result[(k.State, k.State), String] {
+  if trap && previous > 0.0 {
+    let coarse = k.trap_step(last, state, h)?
+    let half = k.trap_step(mid, state, h / 2.0)?
+    return Ok((coarse, k.trap_step(last, half, h / 2.0)?))
+  }
   if gear && previous > 0.0 {
     let coarse = k.gear_step(last, state, older, previous, h)?
     let half = k.gear_step(mid, state, older, previous, h * 0.5)?
@@ -117,6 +194,26 @@ fn trial(mid: Array[k.Part], last: Array[k.Part], state: k.State, older: k.State
 
 /// Select Gear 2 or backward Euler. Restart at pulse corners.
 pub fn integrate(parts: Array[k.Part], drives: Array[Drive], initial: k.State, interval: F64, stop: F64, rtol: F64, gear: Bool) -> Result[Trace, String] {
+  integrate_method(parts, drives, initial, interval, stop, rtol, if gear { "gear" } else { "be" })
+}
+
+pub fn integrate_method(parts: Array[k.Part], drives: Array[Drive], initial: k.State, interval: F64, stop: F64, rtol: F64, method: String) -> Result[Trace, String] {
+  let mut gear = method == "gear" || method == "gear2"
+  if method == "auto" {
+    for e in parts { if k.nonlinear(e) { gear = true } }
+  }
+  let trap = method == "trap" || (method == "auto" && !gear)
+  if !gear && !trap && method != "be" {
+    return Err("invalid method")
+  }
+  if trap {
+    for e in parts {
+      for t in e.links { if ch.stored(t) {
+        return Err("use Gear with semiconductor charge")
+      }
+      }
+    }
+  }
   let mut older = initial
   let mut previous = 0.0
   let mut retries = 0
@@ -151,7 +248,7 @@ pub fn integrate(parts: Array[k.Part], drives: Array[Drive], initial: k.State, i
         if until <= 0.0 {
           return Err("waveform time resolution exceeded")
         }
-        if d.wave.len() == 7 { corner = corner.min(t + until) }
+        if d.wave.len() == 7 || (d.wave.len() >= 8 && d.wave[0] <= 2.0) { corner = corner.min(t + until) }
         h = h.min(until)
       }
       if t + h <= t || h <= 0.0 {
@@ -161,7 +258,7 @@ pub fn integrate(parts: Array[k.Part], drives: Array[Drive], initial: k.State, i
       h = end - t
       let mid = excite(parts, drives, t + 0.5 * h)?
       let last = excite(parts, drives, end)?
-      let (coarse, fine) = match trial(mid, last, state, older, previous, h, gear) {
+      let (coarse, fine) = match trial(mid, last, state, older, previous, h, gear, trap) {
         Ok(pair) => pair,
         Err(msg) => {
           if retries >= 10 || h < 1e-15 * interval.min(stop) {
@@ -175,7 +272,7 @@ pub fn integrate(parts: Array[k.Part], drives: Array[Drive], initial: k.State, i
       }
       retries = 0
       let ratio = estimate(parts, coarse, fine, rtol)
-      let exponent = if gear && previous > 0.0 { 1.0 / 3.0 } else { 0.5 }
+      let exponent = if (gear || trap) && previous > 0.0 { 1.0 / 3.0 } else { 0.5 }
       let factor = (0.9 / ratio.max(1e-12).pow(exponent)).min(2.0).max(0.1)
       if ratio <= 1.0 {
         previous = if end >= corner * (1.0 - 1e-14) { 0.0 } else { h }

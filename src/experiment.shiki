@@ -1,0 +1,155 @@
+import netlist as sp
+
+pub struct Case {
+  pub labels: Array[String], pub values: Array[String], pub text: String,
+}
+
+fn fields(s: String) -> Array[String] {
+  s.replace("\t", " ").split(" ").iter().filter(fn(t: String) { !t.is_empty() }).collect()
+}
+
+// Put overrides before derived defaults, preserving local .subckt scopes.
+fn bind(text: String, name: String, value: String) -> Result[String, String] {
+  let mut lines = [if name == "temp" { ".temp " + value } else { ".param " + name + "=" + value }]
+  let mut local = false
+  for raw in text.lines() {
+    let line = raw.to_lower().trim().split(";")[0].split("$")[0]
+    let key = line.replace("\t", " ").split(" ")[0]
+    if key == ".subckt" { local = true }
+    if key == ".ends" { local = false }
+    if !local && name == "temp" && key == ".temp" { continue }
+    if !local && key == ".param" {
+      let mut depth = 0
+      let mut clean = ""
+      for j in 0..<line.len() {
+        let c = line.slice(j, j + 1).unwrap_or("")
+        if c == "{" { depth += 1 }
+        if c == "}" { depth -= 1 }
+        if depth == 0 || (c != " " && c != "\t") { clean += c }
+      }
+      let mut kept = [".param"]
+      let tokens = fields(fields(clean).join(" ").replace(" =", "=").replace("= ", "="))
+      for j in 1..<tokens.len() { if tokens[j].split("=")[0] != name { kept = kept.push(tokens[j]) } }
+      if kept.len() > 1 { lines = lines.push(kept.join(" ")) }
+    } else { lines = lines.push(raw) }
+  }
+  Ok(lines.join("\n"))
+}
+
+fn extend(c: Case, name: String, x: F64) -> Result[Case, String] {
+  if name == "" || !x.is_finite() {
+    return Err("invalid sweep")
+  }
+  for j in 0..<name.len() {
+    if !"abcdefghijklmnopqrstuvwxyz0123456789_".contains(name.slice(j, j + 1).unwrap_or("")) {
+      return Err("invalid sweep parameter")
+    }
+  }
+  for n in c.labels { if n == name {
+    return Err("duplicate axis " + name)
+  }
+  }
+  Ok(Case { labels: c.labels.push(name), values: c.values.push(x.to_string()), text: bind(c.text, name, x.to_string())? })
+}
+
+pub fn cases(text: String) -> Result[Array[Case], String] {
+  let mut lines: Array[String] = []
+  let mut jobs: Array[Array[String]] = []
+  for line in text.lines() {
+    let w = fields(line.to_lower().split(";")[0].split("$")[0])
+    if w.len() > 0 && (w[0] == ".step" || w[0] == ".mc" || (w[0] == ".temp" && w.len() > 2)) { jobs = jobs.push(w) }
+    else { lines = lines.push(line) }
+  }
+  let mut batch = [Case { labels: [], values: [], text: lines.join("\n") }]
+  for w in jobs {
+    if w.len() < 3 {
+      return Err("incomplete sweep")
+    }
+    let mut next: Array[Case] = []
+    if w[0] == ".mc" {
+      if w.len() < 6 || w.len() % 3 != 0 {
+        return Err("expected .mc runs seed name nominal tolerance ...")
+      }
+      let count = w[1].to_int().ok_or("invalid MC size")?
+      let mut seed = w[2].to_int().ok_or("invalid seed")?
+      if seed <= 0 || seed >= 2147483647 || count < 1 || count > 4096 / batch.len() {
+        return Err("invalid seed or MC size")
+      }
+      for base in batch {
+        for _ in 0..<count {
+          let mut c = base
+          let mut j = 3
+          while j < w.len() {
+            let center = sp.spice_number(w[j + 1])?
+            let tol = sp.spice_number(w[j + 2])?
+            if tol < 0.0 || tol > 1.0 {
+              return Err("expected relative tolerance 0..1")
+            }
+            seed = (seed * 48271) % 2147483647
+            let sample = center * (1.0 + tol * (2.0 * seed.to_f64() / 2147483647.0 - 1.0))
+            c = extend(c, w[j], sample)?
+            j += 3
+          }
+          next = next.push(c)
+        }
+      }
+    } else {
+      let idx = if w[1] == "param" { 2 } else { 1 }
+      let name = if w[0] == ".temp" { "temp" } else { w[idx] }
+      let mut values: Array[F64] = []
+      if w[0] == ".temp" || w.get(idx + 1).unwrap_or("") == "list" {
+        let start = if w[0] == ".temp" { 1 } else { idx + 2 }
+        for j in start..<w.len() { values = values.push(sp.spice_number(w[j])?) }
+      } else if w.len() == idx + 4 {
+        let a = sp.spice_number(w[idx + 1])?
+        let b = sp.spice_number(w[idx + 2])?
+        let h = sp.spice_number(w[idx + 3])?
+        if h == 0.0 || (b - a) / h < 0.0 || (b - a) / h >= 4096.0 {
+          return Err("invalid sweep range")
+        }
+        let mut j = 0
+        while j.to_f64() <= (b - a) / h + 1e-12 {
+          values = values.push(a + j.to_f64() * h)
+          j += 1
+        }
+      }
+      if values.len() == 0 || values.len() > 4096 / batch.len() {
+        return Err("expected .step param NAME list VALUES or start stop step, up to 4096 cases")
+      }
+      for c in batch {
+        for x in values { next = next.push(extend(c, name, x)?) }
+      }
+    }
+    batch = next
+  }
+  Ok(batch)
+}
+
+pub fn run_netlist(text: String, rtol: F64, wave: Bool) -> Result[String, String] {
+  run_cases(cases(text)?, rtol, wave)
+}
+
+pub fn run_cases(batch: Array[Case], rtol: F64, wave: Bool) -> Result[String, String] {
+  if batch.len() == 0 {
+    return Err("empty sweep")
+  }
+  let mut rows: Array[String] = []
+  let mut header = ""
+  for c in batch {
+    let deck = sp.parse_netlist(c.text)?
+    let csv = if wave { sp.waveform(deck, rtol)? } else { sp.simulate(deck, rtol)? }
+    if c.labels.len() == 0 {
+      return Ok(csv)
+    }
+    let data = csv.split("\n")
+    if header == "" {
+      header = data[0]
+      rows = rows.push(c.labels.join(",") + "," + header)
+    }
+    if header != data[0] {
+      return Err("sweep changed output columns")
+    }
+    for i in 1..<data.len() { rows = rows.push(c.values.join(",") + "," + data[i]) }
+  }
+  Ok(rows.join("\n"))
+}

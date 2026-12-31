@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kairo Studio ｜ 回路図エディタとシミュレータ</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="studio.css">
+<script type="module" src="studio.js"></script>
+</head>
+<body>
+<header><nav>
+<a class="logo" href="./"><svg width="34" height="32" viewBox="0 0 36 32" aria-hidden="true"><path d="M0 17H7L12 5L19 27L25 11L29 17H36" stroke="currentColor" stroke-width="3" fill="none"/></svg>kairo</a>
+<span>Studio</span><a href="reference.html">使い方</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
+</nav></header>
+<main>
+<div class="top"><div><small>SHIKI　 /　 v0.6.0</small><h1>回路シミュレータ</h1></div>
+<div class="actions"><button id="load">開く</button><input type="file" id="file" accept=".cir,.txt,.json,.sp" hidden>
+<button id="save">保存</button><button id="run">▶　解析する</button></div></div>
+<div class="panels">
+<section>
+<div class="bar"><div class="tabs"><button aria-pressed="true" id="diagram">回路図</button><button aria-pressed="false" id="code">SPICE</button></div>
+<select id="example" aria-label="回路例"><option value="">例を読み込む</option><option value="rc">RC 充電</option><option value="divider">分圧回路</option><option value="filter">周波数応答</option><option value="noise">抵抗の雑音</option><option value="four">高調波</option></select>
+</div>
+<div id="visual">
+<div id="tools"><select id="type" aria-label="追加する部品"><option value="R">R　抵抗</option><option value="C">C　コンデンサ</option><option value="L">L　コイル</option><option value="V">V　電圧源</option><option value="I">I　電流源</option><option value="D">D　ダイオード</option><option value="G">⏚　接地</option></select>
+<button id="add">＋ 追加</button><button id="undo">元に戻す</button><button id="clear">全消去</button></div>
+<svg id="board" viewBox="0 0 600 336" aria-label="部品をドラッグで移動。端子を2つ選択して配線"></svg>
+<div class="props"><b id="id"></b><input id="value" aria-label="部品値" autocomplete="off"><button id="rotate">回転</button><button id="remove">削除</button></div>
+<label>解析条件<input id="analysis" value=".tran 25u 5m UIC" spellcheck="false"></label>
+<p id="tip">部品をドラッグで移動。丸い端子を2つ選ぶと配線できます。</p>
+</div>
+<div id="text" hidden>
+<textarea id="deck" aria-label="ネットリスト" autocapitalize="off" spellcheck="false"></textarea>
+<div class="props"><button id="export">.cir で保存</button><label><input type="checkbox" id="wave">波形を優先</label></div>
+<p>回路図から生成したテキストを編集できます。編集内容は回路図には反映されません。</p>
+</div>
+</section>
+<section class="output">
+<div class="bar"><h2>解析結果</h2><button id="csv" disabled>CSV ↓</button></div>
+<div class="metrics"><div><span id="mode">出力</span><strong id="reading">—</strong></div><select id="trace" aria-label="信号を選択" disabled></select></div>
+<svg id="plot" viewBox="0 0 560 304" role="img" aria-label="解析結果のグラフ"></svg>
+<label id="probe" hidden><output id="coord"></output><input id="cursor" aria-label="測定点" type="range" min="0" value="0"></label>
+<div id="table" hidden></div>
+<p id="status" role="status"></p>
+</section>
+</div>
+<footer>解析はブラウザ内で実行します。ファイルの送信はありません。<a href="reference.html#web">対応形式と操作方法 →</a></footer>
+</main>
+</body></html>

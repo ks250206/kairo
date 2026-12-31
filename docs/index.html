@@ -14,9 +14,11 @@
 <a href="#start">導入</a><a href="spice.html">SPICE・CLI</a><a href="#api">API</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
 </nav></header>
 <main id="top">
-<div class="intro"><small>SHIKI LIBRARY　 /　 v0.5.0</small>
+<div class="intro"><small>SHIKI LIBRARY　 /　 v0.6.0</small>
 <h1>Shiki で電子回路を解く</h1>
-<p>kairo は、電子回路の電圧と電流を求める Shiki ライブラリです。<br>まずは抵抗とコンデンサの値を変えて、充電の速さを比べてみましょう。</p><a class="jump" href="analysis.html">SPICE で遅延・電力・利得を測る →</a><br><a class="jump" href="charge.html">ボディダイオード・寄生容量・電荷蓄積 →</a><br><a class="jump" href="devices.html">MOSFET・BJT・サブ回路のガイド →</a><br><a class="jump" href="spice.html">SPICE ファイルで半波整流回路を解析する →</a></div>
+<p>kairo は、電子回路の電圧と電流を求める Shiki ライブラリです。<br>まずは抵抗とコンデンサの値を変えて、充電の速さを比べてみましょう。</p>
+<div class="launch"><a href="studio.html">▶　回路図エディタで解析する</a><a href="reference.html">v0.6 の機能と使い方 →</a></div>
+<a class="jump" href="analysis.html">SPICE で遅延・電力・利得を測る →</a><br><a class="jump" href="charge.html">ボディダイオード・寄生容量・電荷蓄積 →</a><br><a class="jump" href="devices.html">MOSFET・BJT・サブ回路のガイド →</a><br><a class="jump" href="spice.html">SPICE ファイルで半波整流回路を解析する →</a></div>
 <section class="lab" aria-label="RC 充電シミュレーター">
 <div class="controls">
 <div class="heading"><h2>RC 直列回路</h2><button id="reset">初期値に戻す</button></div>
@@ -118,6 +120,7 @@ fn main() -&gt; Result[Unit, String] effects { Console } {
 <tr><td>bjt(c, b, e, pnp, saturation, bf, br, vaf)</td><td>飽和電流 A、順・逆方向電流増幅率、アーリー電圧 V。pnp は Bool</td></tr></tbody></table>
 <p>以下の関数は部品配列 <code>parts: Array[Part]</code> を受け取り、<code>Result</code> を返します。成功時の <code>State</code> は節点番号順の電圧 <code>v</code> と部品順の電流 <code>i</code> を持ちます。配列はどちらも 0 始まりです。</p>
 <dl>
+<dt>run_netlist(text, rtol, wave) → String</dt><dd>自己完結した SPICE テキストを解析します。複数条件の掃引にも対応し、wave が true なら波形を優先します。<a href="reference.html#api">v0.6 の追加 API</a></dd>
 <dt>behavioral(a, b, volts, text, nodes, names) → Part</dt><dd>式で定義する電源。volts が true なら電圧源、false なら電流源です。nodes は接地から始まる節点名、names は部品順の名前です。名前は小文字で指定します。</dd>
 <dt>gear_step(parts, previous, older, last_dt, dt) → State</dt><dd>過去 2 点と、直前・今回の時間幅（秒）から 2 次 Gear 法で進めます。適応刻みで使う場合は integrate(parts, drives, initial, interval, stop, rtol, true) を指定します。</dd>
 <dt>expand_includes(text) → String / waveform(deck, rtol) → String</dt><dd>前者は .include を展開する非同期関数です。Async、FileSystem 効果と読み取り権限が必要です。展開した文字列は parse_netlist に渡します。waveform は測定の有無にかかわらず波形を返します。</dd>

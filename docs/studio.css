@@ -1,0 +1,62 @@
+:root{--ink:#153633;--teal:#006c5b;--line:#d9e4df;--soft:#edf6f1;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#f4f7f5;color:var(--ink);font:14px/1.55 system-ui,sans-serif}
+a{color:var(--teal);text-underline-offset:4px}
+nav,main{width:min(1260px,93%);margin:auto}
+header{border-bottom:1px solid var(--line);background:white}
+nav,nav a,.top,.bar,.tabs,.actions,#tools,.props,label,.metrics{display:flex;align-items:center;gap:9px}
+nav{height:64px;font-weight:600;gap:22px}
+nav a{text-decoration:none;color:inherit}
+nav span{margin-right:auto;font:17px var(--mono);color:#57746e;border-left:1px solid var(--line);padding-left:18px}
+.logo{font-size:26px;color:var(--teal);letter-spacing:-1px}
+.top,.bar,.metrics{justify-content:space-between}
+.top{margin:34px 0 22px}
+small{font:700 12px var(--mono);color:var(--teal);letter-spacing:.1em}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.04em}
+h2{font-size:17px}
+button,select,input,textarea{font:inherit;color:inherit;border:1px solid #cbdad4;border-radius:7px;background:white;padding:7px 12px;min-width:0}
+button,select{cursor:pointer;font-weight:550;font-size:13px}
+button:disabled{opacity:.48;cursor:default}
+button:hover:enabled{background:var(--soft)}
+#run{color:white;background:var(--teal);border-color:var(--teal);padding-inline:22px}
+#run:hover{background:#005144}
+.panels{display:grid;grid-template-columns:1.06fr 1fr;gap:20px;align-items:start}
+section{min-width:0;background:white;border-radius:16px;border:1px solid var(--line);box-shadow:0 4px 14px #182f2405;overflow:hidden}
+.bar{padding:14px 20px;border-bottom:1px solid var(--line);height:70px}
+.tabs{background:#f0f4f2;border-radius:9px;gap:0;padding:3px}
+.tabs button{border:0;background:none;color:#637a74}
+.tabs button[aria-pressed=true]{box-shadow:0 1px 5px #1536331c;color:var(--teal);background:white}
+#tools,.props,label,p,.metrics{padding:14px 20px;flex-wrap:wrap}
+#tools button,#tools select{border-color:transparent;padding:5px 8px}
+#tools select{border-color:var(--line)}
+#undo{margin-left:auto}
+#board{width:100%;touch-action:none;display:block;border-block:1px solid var(--line);background:radial-gradient(#d5dfdb .85px,transparent .85px) 0 0/16px 16px,#fafcfb}
+#board text{fill:var(--ink);font:600 15px var(--mono);user-select:none}
+#board [data-id]{cursor:move}
+#board [data-port],#board [data-wire]{cursor:pointer}
+#board [data-port]:hover{fill:#ffbe75}
+.props input:not([type=checkbox]),#analysis{font:14px var(--mono);flex:1}
+.props label{padding:0}
+label{font-weight:550}
+#visual label{padding-top:0}
+.props b{min-width:32px}
+input[type=range]{padding:0;margin:0;accent-color:var(--teal);flex:1}
+p,footer{color:#546d67;font-size:13px}
+p{padding-top:2px}
+footer{margin:24px 0}
+footer a{display:inline-block;margin-left:8px}
+textarea{padding:20px;width:100%;min-height:395px;border-radius:0;border:0;background:#153532;color:#e5fff2;font:15px/1.7 var(--mono);resize:vertical}
+.metrics{padding:22px 22px 0;gap:12px}
+.metrics select{max-width:52%}
+.metrics span{color:#55706a;font-size:13px}
+strong{display:block;color:var(--teal);font:700 clamp(20px,2.5vw,29px)/1.6 var(--mono)}
+#plot{display:block;width:100%;padding:6px 15px 0;font:13px var(--mono);fill:#48615c}
+#coord{font:14px var(--mono);min-width:100px}
+#status{margin:10px 20px 0;padding:16px 0;border-top:1px solid var(--line);overflow-wrap:anywhere;white-space:pre-wrap}
+.error{color:#a83218}
+#table{padding:20px;overflow:auto;max-height:385px}
+#table div{display:flex;justify-content:space-between;font:14px/2.4 var(--mono);gap:10px;border-bottom:1px solid var(--line)}
+@media(max-width:940px){.panels{grid-template-columns:1fr}nav,main{max-width:680px}.top{margin-top:24px}}
+@media(max-width:540px){.top{align-items:flex-start;flex-direction:column;gap:14px}.actions{width:100%}#run{margin-left:auto}nav{gap:10px;font-size:12px}nav span{padding-left:10px;font-size:14px}.logo{font-size:22px}button,select{padding:6px 8px;font-size:12px}.bar,.props,#tools,label,.metrics,p{padding-inline:12px}.bar{height:58px}#tools{gap:2px}#tools select{max-width:106px}.props input{min-width:70px}#plot{font-size:17px;padding:0}.metrics select{max-width:47%}#board text{font-size:18px}}

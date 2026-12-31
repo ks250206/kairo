@@ -1,8 +1,49 @@
-# kairo（回路） v0.5.0
+# kairo（回路） v0.6.0
 
 Shiki で電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立源、従属源、式で定義する電源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
 
 [日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
+
+## v0.6.0 でできること
+
+**[kairo Studio をブラウザで開く](https://ks250206.github.io/kairo/studio.html)** · [操作ガイドと解析リファレンス](https://ks250206.github.io/kairo/reference.html)
+
+Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウザ内の Worker で実行します。部品の配置、回転、配線、値の変更、回路図の保存、SPICE テキストの編集、解析、波形の読み取り、CSV 保存ができます。
+
+| 機能 | Shiki ライブラリ・標準 CLI | オプション |
+| --- | --- | --- |
+| 温度・初期状態 | `.temp`、抵抗 TC、半導体の簡易温度補正、`.ic`、`.nodeset`、C/L の IC | ngspice の各デバイスモデル |
+| 条件の変更 | `.step param`、温度リスト、再現可能な一様分布の `.mc` | Python 3.10+ で `--jobs` 並列実行 |
+| 解析 | `.noise`、`.tf`、`.sens`、`.fft`、`.four`、THD | ngspice の `.pz` 極・零点解析 |
+| 素子 | K 結合コイル、MOS Level 1、Ebers–Moll BJT など | ngspice の SW、CSW、T、MOS Level 2/3、BSIM4、Gummel–Poon |
+| モデルの再利用 | `.func`、`.lib file section`、`.include`、サブ回路 | ngspice 互換の外部モデル |
+| 過渡 | BE、Gear 2、台形則、auto、PWL・EXP・SFFM・AM | [クロック付き FF と RC 負荷](circuits/advanced/mixed.cir) |
+| 出力 | CSV、測定結果 | Python 3.10+ で JSON・ASCII RAW・SVG、KiCad XML 変換 |
+
+```sh
+./kairo circuits/tolerance.cir
+./kairo circuits/noise.cir
+./kairo circuits/harmonics.cir
+./kairo circuits/advanced/transformer.cir
+./kairo circuits/thermal.cir
+
+# 追加の入出力・並列実行には Python 3.10 以降を使用
+./kairo --jobs 4 --format json circuits/monte.cir > samples.json
+./kairo --format svg --trace 'V(out)_mag' circuits/filter.cir > bode.svg
+./kairo --format raw circuits/filter.cir > filter.raw
+./kairo --kicad circuits/divider.xml | ./kairo -
+
+# 以下は Python 3.10 以降と ngspice が必要
+./kairo --engine ngspice circuits/advanced/models.cir
+./kairo --engine ngspice circuits/advanced/switches.cir
+./kairo --engine ngspice circuits/advanced/leadlag.cir
+./kairo --engine ngspice circuits/advanced/line.cir
+./kairo --engine ngspice circuits/advanced/mixed.cir
+```
+
+標準の実行では外部シミュレータは起動しません。`--engine ngspice` は信頼できるローカル回路専用です。Shiki がファイルと掃引を展開し、ngspice が独自のモデル・時間刻みで解析します。出力の列名や点数も異なります。暗号化されたモデルやメーカー独自の拡張構文への対応は保証しません。例題は検証用のモデルです。
+
+標準 CLI と Studio は解析内容を `run_netlist(text, rtol, wave)` に渡します。ファイルの展開には CLI から `expand_includes` を先に呼びます。Studio には単一の自己完結したネットリストを入力してください。ローカルで試す場合は `sh web/build.sh`、`python3 -m http.server 8000 -d docs` の順に実行し、`http://localhost:8000/studio.html` を開きます。
 
 ## 試してみる
 
@@ -67,7 +108,7 @@ RL out 0 1k
 
 - 1 ファイルに解析は 1 つ。先頭行も回路として読みます。自由形式のタイトル行を読み飛ばす場合は `./kairo --title file.cir` を使ってください。コメント行 `*`、行末の `;` と `$`、継続行 `+`、`.title`、`.end` に対応します。
 - 部品・節点・モデル名の大文字小文字は区別しません。接地は 0 または GND。倍率は T、G、MEG、K、M、U、N、P、F。**M はミリ、MEG はメガ**です。単位文字列を付けずに 1k、10u のように記述します。
-- SPICE のサブセットです。制御ブロック、.lib のセクション選択、.print、.plot は未対応です。
+- SPICE のサブセットです。制御ブロック、.print、.plot は未対応です。
 
 ### 外部回路・式・従属源・自動測定
 
@@ -131,7 +172,7 @@ RL out 0 1k
 - MOSFET にはバルクと D、S の間の PN 接合が入ります。IS の既定値は 1e-14 A です。端子が同一節点なら接合を省きます。ゲートの重なり容量は CGSO・CGDO に幅 W、CGBO に長さ L を掛けた値です。接合容量は CBD・CBS または CJ × AD・AS、側壁は CJSW × PD・PS で指定します。電圧依存性は PB、MJ、MJSW、FC で指定します。
 - BJT の TF と TR は順方向・逆方向の走行時間（秒）です。BE、BC の拡散電荷に加えて CJE・CJC、VJE・VJC、MJE・MJC、FC で空乏層容量を設定できます。単体ダイオードは TT、CJO、VJ、M、FC に対応します。容量と走行時間は既定で 0 です。
 - Shiki では `mos_parasitics`、`mos_sidewalls`、`bjt_storage`、`diode_storage` に既存の部品と数値を渡します。容量はすべて F 単位です。内部の電荷は過渡解析では時間差分、交流解析では直流動作点での微分容量として扱います。端子電流には変位電流も含まれます。
-- モデルは 27 °C 固定です。MOS の反転層電荷の分配、ボディダイオードの逆回復・降伏、BJT の高注入効果や電流依存の走行時間は含みません。
+- Shiki の半導体モデルの基準温度は 27 °C です。MOS の反転層電荷の分配、ボディダイオードの逆回復・降伏、BJT の高注入効果や電流依存の走行時間は含みません。
 
 ## 自分のプロジェクトで使う
 
@@ -170,13 +211,15 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 非線形の直流解が直接求まらない場合は、独立源を段階的に増やし、仮に追加した接地コンダクタンスを段階的に 0 に戻します。元の回路で収束した場合だけ結果を返します。[初期勾配が 0 の例](circuits/continuation.cir) では出力が 1 V になります。
 
-ダイオードは 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。降伏と直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
+ダイオードは既定で 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。降伏と直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
+
+線形の直流掃引が 3 点以上なら、疎行列 LU 分解を 1 回行い、切片と単位応答から各点を計算します。`prepare_sweep(parts, index)` と `sweep_at(plan, amplitude)` で同じ処理を利用できます。
 
 解析関数は `Result` を返します。エラーが出たら接地、節点の欠番、理想電圧源の並列接続、直流でコンデンサにより孤立する節点を確認してください。[テスト](src/solver_test.shiki) には電力収支、直列 RLC 共振、充放電、特異な回路などの例があります。
 
 ## 自動刻みと精度検証
 
-過渡解析は既定の後退オイラー法（`.options method=be`）と可変刻み 2 次 Gear 法（`.options method=gear`）を選べます。Gear 法も開始時やパルスの折れ点直後は後退オイラー法を使います。反復が失敗した場合は刻みを 1/4 に縮めて最大 10 回再試行します。
+過渡解析の `.options method=` には be（既定の後退オイラー法）、gear（可変刻み 2 次 Gear 法）、trap（台形則）、auto（非線形なら Gear、それ以外は台形則）を選べます。半導体の電荷を有効にした場合、trap は使えません。Gear 法も開始時やパルスの折れ点直後は後退オイラー法を使います。反復が失敗した場合は刻みを 1/4 に縮めて最大 10 回再試行します。
 
 [過渡解析](src/transient.shiki) は 1 ステップと 2 半ステップの差から、コンデンサ電圧、コイル電流、素子内部の電荷の局所誤差を推定します。相対許容値は既定で 0.001、電圧・電流の絶対許容値は 1 µV と 1 nA です。内部電荷には 1e-18 C と微分容量 × 1 µV の和を使います。許容値は最終結果の誤差上限を保証するものではありません。全出力をメモリに保持し、過渡解析は棄却を含む 20 万回の試行で停止します。
 
@@ -189,4 +232,8 @@ python3 tests/compare_ngspice.py
 python3 tests/compare_devices.py
 python3 tests/compare_charge.py
 python3 tests/compare_analysis.py
+python3 tests/release.py
+# ブラウザ用ビルドの動作確認には Node.js を使用
+sh web/build.sh
+node tests/web.mjs
 ```

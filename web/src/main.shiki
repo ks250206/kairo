@@ -1,0 +1,6 @@
+import kairo as k
+
+/// Browser bridge. The web application supplies a self-contained deck.
+pub fn simulate(text: String, wave: Bool) -> Result[String,String] {
+  k.run_netlist(text,0.001,wave)
+}

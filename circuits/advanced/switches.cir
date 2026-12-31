@@ -1,0 +1,13 @@
+* Voltage and current control with hysteresis
+Vdd dd 0 5
+Vctrl ctl 0 PULSE(0 5 1u 1u 1u 1u 6u)
+Rs ctl probe 1k
+Vprobe probe 0 0
+S1 dd out ctl 0 vs
+W1 dd aux Vprobe cs
+.model vs SW(RON=1 ROFF=1G VT=2.5 VH=0.5)
+.model cs CSW(RON=1 ROFF=1G IT=2.5m IH=0.5m)
+R1 out 0 1k
+R2 aux 0 1k
+.tran 20n 5u
+.end
