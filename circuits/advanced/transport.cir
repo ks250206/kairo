@@ -1,0 +1,16 @@
+* Illustrative models, not process characterization data
+Vdd dd 0 3.3
+Vg g 0 1.8
+Vbody sub 0 -0.4
+R2 dd d2 1k
+R3 dd d3 1k
+M2 d2 g 0 sub mod2 W=20u L=2u
+M3 d3 g 0 sub mod3 W=20u L=2u
+.model mod2 nmos(level=2 vto=0.65 kp=100u gamma=0.45 phi=0.7 lambda=0.02 rd=12 rs=2)
+.model mod3 nmos(level=3 vto=0.65 kp=100u theta=0.15 gamma=0.45 phi=0.7)
+Rb g base 100k
+Rc dd collector 2k
+Q1 collector base 0 bipolar
+.model bipolar npn(IS=1e-15 BF=110 IKF=1m VAF=80 RB=12 RE=1 RC=10 ISE=1e-14 NE=1.5 NR=1.1 NF=1.01 VAR=40 IKR=0.5m TF=1n)
+.dc Vg 0 3.3 0.1
+.end

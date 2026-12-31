@@ -77,3 +77,11 @@ strong{display:block;color:var(--teal);font:700 clamp(20px,2.5vw,29px)/1.6 var(-
 #polarity{flex:1}
 #board{background-size:calc(100% / 60) calc(100% / 33.6);background-position:calc(100% / 118) calc(100% / 65.2)}
 @media(max-width:540px){.editor-options,.plots,#legend{padding-inline:12px;gap:6px}#tools select{max-width:95px}#tools button{padding:4px}#phase{font-size:17px;padding:0}.editor-options label{margin-left:0}#tools{gap:2px}#legend{font-size:12px}}
+
+.sheets{display:flex;align-items:center;gap:8px;padding:12px 20px 0;flex-wrap:wrap}
+.sheets button{color:var(--teal);background:var(--soft);border-color:transparent}
+.sheets select{font-size:13px;max-width:50%;font-family:var(--mono)}
+.sheets #deleteSheet{color:#943b2c;background:white;margin-left:auto}
+.sheets button:hover:enabled{border-color:var(--teal)}
+#board [data-id^=X] text{fill:var(--teal)}
+@media(max-width:540px){.sheets{padding-inline:12px}.sheets select{max-width:45%}}

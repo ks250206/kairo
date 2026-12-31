@@ -2,6 +2,8 @@ const $ = id => document.getElementById(id);
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const defaults = {R:'1k', C:'1u', L:'1m', V:'5', I:'1m', D:'diode', G:'0', M:'nmos', Q:'npn', A:'100k'};
 const signs = {
+  X:'M-60 0H-45V-29H45V29H-45V0M45 0H60',
+  P:'M0 0H-23L-35 -12H-50V12H-35L-23 0',
   R:'M-60 0H-34L-27 -12L-14 12L0 -12L14 12L27 -12L34 0H60',
   C:'M-60 0H-7M-7 -22V22M7 -22V22M7 0H60',
   L:'M-60 0H-32a8 11 0 0 1 16 0a8 11 0 0 1 16 0a8 11 0 0 1 16 0a8 11 0 0 1 16 0H60',
@@ -16,8 +18,59 @@ const signs = {
 let parts, wires, selected, start, drag, past = [], future = [], mode = 'diagram', worker, timer, csv, result;
 const part = (id,x,y,angle,value) => ({id,x,y,angle,value});
 let probing=false;
+let sheets=[], current=0;
+function rcSheet(name) {
+  return {name,selected:'R1',parts:[part('P1',100,100,0,'IN'),part('P2',500,100,180,'OUT'),
+    part('R1',240,100,0,'1k'),part('C1',400,160,90,'1u'),part('G1',400,260,0,'0')],
+    wires:[['P1:0','R1:0'],['R1:1','C1:0'],['C1:0','P2:0'],['C1:1','G1:0']]};
+}
+function syncSheet() {
+  Object.assign(sheets[current],{parts,wires,selected});
+}
+function editSheet(index) {
+  current=index;
+  ({parts,wires,selected}=sheets[index]);
+  start=drag=null;
+  setProbe(false);
+  update();
+}
+function reaches(list,from,target,seen=new Set()) {
+  if(from===target)return true;
+  if(seen.has(from))return false;
+  seen.add(from);
+  const sheet=list.find(s=>s.name===from);
+  if(!sheet)throw Error('参照先のサブ回路がありません。');
+  return sheet.parts.some(p=>p.id.startsWith('X')&&reaches(list,p.value,target,seen));
+}
+function available() {
+  return sheets.slice(1).filter(s=>!reaches(sheets,s.name,sheets[current].name)).map(s=>s.name);
+}
+$('sheet').onchange=()=>{syncSheet(); editSheet(Number($('sheet').value));};
+$('createSheet').onclick=()=>{
+  const name=prompt('サブ回路名を入力してください。英字で始まる英数字と _ が使えます。','filter'+sheets.length)?.trim().toLowerCase();
+  if(!name)return;
+  if(!/^[a-z][a-z0-9_]{0,23}$/.test(name)||name==='studio_op'||sheets.some(s=>s.name===name)){
+    fail('未使用のサブ回路名を半角英数字と _ で入力してください。');return;
+  }
+  remember();
+  sheets.push(rcSheet(name));
+  editSheet(sheets.length-1);
+};
+$('openSheet').onclick=()=>{
+  const ref=active()?.value;
+  syncSheet();
+  const next=sheets.findIndex(s=>s.name===ref);
+  if(next>0)editSheet(next);
+};
+$('deleteSheet').onclick=()=>{
+  if(!current||$('deleteSheet').disabled)return;
+  remember();
+  sheets.splice(current,1);
+  editSheet(0);
+};
+
 const pinNames={M:['D','G','S'],Q:['C','B','E'],A:['+','−','OUT']};
-const offsets={M:[[0,-60],[-60,0],[0,60]],Q:[[0,-60],[-60,0],[0,60]],A:[[-60,-20],[-60,20],[60,0]],G:[[0,0]]};
+const offsets={P:[[0,0]],M:[[0,-60],[-60,0],[0,60]],Q:[[0,-60],[-60,0],[0,60]],A:[[-60,-20],[-60,20],[60,0]],G:[[0,0]]};
 const modelCards={nmos:'NMOS(VTO=1 KP=5m LAMBDA=0.01)',pmos:'PMOS(VTO=-1 KP=2m LAMBDA=0.01)',npn:'NPN(IS=1e-15 BF=120 VAF=100)',pnp:'PNP(IS=1e-15 BF=80 VAF=80)'};
 function example(which) {
   stop();
@@ -47,6 +100,17 @@ function example(which) {
     $('analysis').value='.ac dec 20 10 10meg';
     selected='A1';
   }
+  current=0;
+  sheets=[{name:'main'}];
+  if(which==='cascade') {
+    sheets.push(rcSheet('lowpass'));
+    parts=[part('V1',80,160,90,'AC 1'),part('R1',520,160,90,'10k'),part('G1',300,260,0,'0'),
+      part('X1',210,100,0,'lowpass'),part('X2',390,100,0,'lowpass')];
+    wires=[['V1:0','X1:0'],['X1:1','X2:0'],['X2:1','R1:0'],['V1:1','G1:0'],['R1:1','G1:0']];
+    $('analysis').value='.ac dec 20 1 10k';
+    selected='X1';
+  }
+  syncSheet();
   tab('diagram');
   if(which==='line'){
     tab('code');
@@ -71,7 +135,10 @@ function setProbe(on) {
 }
 $('pick').onclick=()=>{setProbe(!probing);update();};
 $('standard').onchange=()=>draw();
-function snapshot() { return JSON.stringify({parts,wires,selected,analysis:$('analysis').value}); }
+function snapshot() {
+  syncSheet();
+  return JSON.stringify({...sheets[0],subcircuits:sheets.slice(1),current,analysis:$('analysis').value});
+}
 function remember() {
   future=[];past.push(snapshot());
   if (past.length>64) past.shift();
@@ -85,21 +152,34 @@ function stale() {
   $('status').textContent = '変更があります。再解析してください。';
   $('csv').disabled=true;
 }
-function restore(raw) {
-  const obj = JSON.parse(raw);
+function validateSheet(obj,root) {
+  if(!/^[a-z][a-z0-9_]{0,23}$/.test(obj.name)||obj.name==='studio_op'||!Array.isArray(obj.parts))throw Error('回路名が不正です。');
   const ids = new Set();
   for (const p of obj.parts) {
-    if (!/^[RCLDIGVMQA]\d+$/.test(p.id) || ids.has(p.id) || typeof p.value!=='string' ||
+    if (!/^[RCLDIGVMQAXP]\d+$/.test(p.id) || ids.has(p.id) || typeof p.value!=='string' ||
       !Number.isFinite(p.x) || !Number.isFinite(p.y) || ![0,90,180,270].includes(p.angle)) throw Error('部品データが不正です');
     if ((p.id[0]==='M'&&!['nmos','pmos'].includes(p.value)) || (p.id[0]==='Q'&&!['npn','pnp'].includes(p.value))) throw Error('モデル指定を確認してください。');
+    if(p.id.startsWith('P')&&(root||!['P1','P2'].includes(p.id)))throw Error('ポートの指定が不正です。');
     ids.add(p.id);
   }
+  if(!root&&(!ids.has('P1')||!ids.has('P2')))throw Error('入出力ポートが必要です。');
   const keys = new Set(obj.parts.flatMap(ports));
   if (!Array.isArray(obj.wires) || obj.wires.some(w=>!Array.isArray(w) || w.length!==2 || w.some(k=>!keys.has(k)))) throw Error('配線データが不正です');
-  parts=obj.parts; wires=obj.wires; selected=obj.selected; start=null; $('analysis').value=obj.analysis;
+  return {name:obj.name,parts:obj.parts,wires:obj.wires,selected:obj.selected};
+}
+function restore(raw) {
+  const obj=JSON.parse(raw);
+  const next=[validateSheet({...obj,name:'main'},true),...(obj.subcircuits||[]).map(s=>validateSheet(s,false))];
+  if(new Set(next.map(s=>s.name)).size!==next.length)throw Error('サブ回路名が重複しています。');
+  for(const sheet of next)for(const p of sheet.parts)if(p.id.startsWith('X')){
+    if(p.value==='main'||reaches(next,p.value,sheet.name))throw Error('サブ回路の循環参照です。');
+  }
+  sheets=next;
+  $('analysis').value=obj.analysis;
+  editSheet(Number.isInteger(obj.current)&&sheets[obj.current]?obj.current:0);
   tab('diagram'); stale();
 }
-function netlist(terminals=new Map()) {
+function sheetLines({parts,wires,name},terminals,used) {
   const group = new Map(parts.flatMap(ports).map(k=>[k,k]));
   for (const [a,b] of wires) {
     const from=group.get(a), to=group.get(b);
@@ -107,11 +187,18 @@ function netlist(terminals=new Map()) {
   }
   const names=new Map();
   for (const p of parts) if (p.id[0]==='G') names.set(group.get(p.id+':0'),'0');
-  const used=new Set();
-  const lines=['* kairo Studio'];
+  const lines=[];
   let n=0;
+  if(name!=='main'){
+    lines.push('.subckt '+name+' pin_in pin_out');
+    for(const [port,label] of [['P1:0','pin_in'],['P2:0','pin_out']]){
+      const key=group.get(port);
+      if(names.has(key))throw Error(name+' の入出力ポートを互いに、または接地に直接つなぐことはできません。');
+      names.set(key,label);
+    }
+  }
   for (const p of parts) {
-    if (p.id[0]==='G') continue;
+    if ('GP'.includes(p.id[0])) continue;
     const nodes=ports(p).map(k=>{
       const id=group.get(k);
       if (!names.has(id)) names.set(id,['in','out'][n++] || 'n'+n);
@@ -126,6 +213,16 @@ function netlist(terminals=new Map()) {
       lines.push(['X'+p.id,...nodes,'studio_op','gain='+p.value].join(' '));
     } else lines.push([p.id,...nodes,p.value].join(' '));
   }
+  if(name!=='main')lines.push('.ends '+name);
+  return lines;
+}
+function netlist(terminals=new Map()) {
+  syncSheet();
+  const used=new Set();
+  const lines=['* kairo Studio'];
+  const all=sheets.filter(s=>reaches(sheets,'main',s.name));
+  for(const s of all)lines.push(...sheetLines(s,s===sheets[0]?terminals:new Map(),used));
+  const parts=all.flatMap(s=>s.parts);
   for(const model of used) lines.push('.model studio_'+model+' '+modelCards[model]);
   if (parts.some(p=>p.id[0]==='A')) lines.push('.subckt studio_op plus minus out params: gain=100k',
     'Eol v 0 plus minus {gain}', 'Rdom v w 1k', 'Cdom w 0 15.9154943u', 'Ebuf y 0 w 0 1', 'Rout y out 50', '.ends studio_op');
@@ -133,25 +230,35 @@ function netlist(terminals=new Map()) {
   return lines.concat($('analysis').value,'.end').join('\n');
 }
 function props() {
+  syncSheet();
+  const targets=available();
+  $('sheet').replaceChildren(...sheets.map((s,i)=>new Option(i?'↳ '+s.name:'トップ回路',i,false,current===i)));
+  $('pick').disabled=current!==0;
+  $('deleteSheet').hidden=current===0;
+  $('deleteSheet').disabled=sheets.some(s=>s.parts.some(p=>p.id[0]==='X'&&p.value===sheets[current].name));
+  $('deleteSheet').title=$('deleteSheet').disabled?'参照している X 部品を先に削除してください。':'';
+  $('type').querySelector('[value=X]').disabled=!targets.length;
+  if(!targets.length&&$('type').value==='X')$('type').value='R';
   $('undo').disabled=!past.length;
   $('redo').disabled=!future.length;
   const p=active();
   $('id').textContent = p?.id || (typeof selected==='number'?'配線':'—');
-  const kind=p?.id[0], options=kind==='M'?['nmos','pmos']:kind==='Q'?['npn','pnp']:[];
+  const kind=p?.id[0], options=kind==='M'?['nmos','pmos']:kind==='Q'?['npn','pnp']:kind==='X'?targets:[];
+  $('openSheet').hidden=kind!=='X';
   $('polarity').hidden=!options.length;
   $('value').hidden=!!options.length;
   $('polarity').replaceChildren(...options.map(k=>new Option(k.toUpperCase(),k,false,k===p.value)));
   $('value').value=p?.value||'';
   $('value').setAttribute('aria-label',kind==='A'?'開ループ利得':'部品値');
-  $('value').disabled=$('rotate').disabled=!p || p.id[0]==='G';
-  $('remove').disabled=!p && typeof selected!=='number';
-  $('tip').textContent=probing?'端子を押すと電圧、部品を押すと電流を選びます。':start?'接続先の端子を選択してください。背景を押すと解除します。':kind==='M'?'端子は D・G・S。バルクはソースに接続されます。':kind==='Q'?'端子は C・B・E。矢印はエミッタ側です。':kind==='A'?'数値は開ループ利得です。支配極 10 Hz、出力抵抗 50 Ω。':'部品をドラッグで移動。丸い端子を2つ選ぶと配線できます。';
+  $('value').disabled=$('rotate').disabled=!p || 'GP'.includes(kind);
+  $('remove').disabled=kind==='P'||(!p && typeof selected!=='number');
+  $('tip').textContent=probing?'端子を押すと電圧、部品を押すと電流を選びます。':start?'接続先の端子を選択してください。背景を押すと解除します。':kind==='X'?'端子の IN が入力、OUT が出力です。「内部を編集」で共有する定義を変更できます。':current?'IN・OUT と接地を使います。解析はトップ回路全体に対して実行します。':kind==='M'?'端子は D・G・S。バルクはソースに接続されます。':kind==='Q'?'端子は C・B・E。矢印はエミッタ側です。':kind==='A'?'数値は開ループ利得です。支配極 10 Hz、出力抵抗 50 Ω。':'部品をドラッグで移動。丸い端子を2つ選ぶと配線できます。';
 }
 // Rank orthogonal routes by crossings with component bodies, length and bends.
 function route(a,b,x,y,u,v) {
   const from=[x,y], to=[u,v];
   const choices=[[from,[x,v],to],[from,[u,y],to]];
-  const boxes=parts.filter(p=>!p.id.startsWith('G')).map(p=>{
+  const boxes=parts.filter(p=>!'GP'.includes(p.id[0])).map(p=>{
     const [w,h]=pinNames[p.id[0]]?[40,42]:p.angle%180?[24,38]:[38,24];
     return [p.x-w,p.x+w,p.y-h,p.y+h];
   });
@@ -193,7 +300,7 @@ function draw() {
     if(kind==='M') path+=p.value==='pmos'?'M-1 0L-6 -4M-1 0L-6 4':'M-9 0L-4 -4M-9 0L-4 4';
     const mark=selected===p.id;
     const short=p.value.split('(')[0].slice(0,11);
-    const label=kind==='G'?'':kind==='A'?'<text text-anchor="middle" y="-48">'+p.id+' · '+esc(short)+'</text>': '<text x="'+(vertical?34:0)+'" y="'+(vertical?-5:-28)+'" text-anchor="'+(vertical?'start':'middle')+'">'+p.id+'<tspan x="'+(vertical?34:0)+'" dy="'+(vertical?21:66)+'" style="fill:#52716b">'+esc(short)+'</tspan></text>';
+    const label=kind==='G'?'':kind==='P'?'<text y="-23" text-anchor="middle">'+(p.id==='P1'?'IN':'OUT')+'</text>':kind==='X'?'<text text-anchor="middle" y="-4">'+p.id+'<tspan x="0" dy="19">'+esc(p.value.slice(0,8))+'</tspan></text>':kind==='A'?'<text text-anchor="middle" y="-48">'+p.id+' · '+esc(short)+'</text>': '<text x="'+(vertical?34:0)+'" y="'+(vertical?-5:-28)+'" text-anchor="'+(vertical?'start':'middle')+'">'+p.id+'<tspan x="'+(vertical?34:0)+'" dy="'+(vertical?21:66)+'" style="fill:#52716b">'+esc(short)+'</tspan></text>';
     return '<g data-id="'+p.id+'" transform="translate('+p.x+' '+p.y+')"><g transform="rotate('+p.angle+')">'+
       '<rect x="-49" y="-25" width="98" height="50" rx="8" fill="'+(mark?'#d9f2e8':'transparent')+'" stroke="'+(mark?'#4f9c82':'none')+'"/>'+
       '<g stroke="#163b38" stroke-width="3" fill="none" stroke-linejoin="round">'+
@@ -203,21 +310,29 @@ function draw() {
     const [x,y]=pin(k);
     const [id,idx]=k.split(':');
     const p=parts.find(p=>p.id===id);
-    const hint=id.startsWith("A")?null:pinNames[id[0]]?.[idx];
+    const hint=id.startsWith('X')?['IN','OUT'][idx]:id.startsWith('A')?null:pinNames[id[0]]?.[idx];
     const dx=Math.sign(x-p.x),dy=Math.sign(y-p.y);
+    if(id.startsWith('X')&&hint) {
+      return '<text text-anchor="middle" x="'+(x+21*Math.abs(dy))+'" y="'+(y-16*Math.abs(dx)+5*Math.abs(dy))+'">'+hint+'</text>'+terminal(k,x,y);
+    }
     const name=hint?'<text text-anchor="middle" x="'+(x-17*dx+17*Math.abs(dy))+'" y="'+(y-17*dy+4*Math.abs(dy)-13*Math.abs(dx))+'">'+hint+'</text>':'';
-    return name+'<g data-port="'+k+'"><circle cx="'+x+'" cy="'+y+'" r="13" fill="transparent"/><circle cx="'+x+'" cy="'+y+'" r="6" stroke="#007464" stroke-width="2.5" fill="'+(k===start?'#f9b344':'white')+'"/></g>';
+    return name+terminal(k,x,y);
   });
+  function terminal(k,x,y) {
+    return '<g data-port="'+k+'"><circle cx="'+x+'" cy="'+y+'" r="13" fill="transparent"/><circle cx="'+x+'" cy="'+y+'" r="6" stroke="#007464" stroke-width="2.5" fill="'+(k===start?'#f9b344':'white')+'"/></g>';
+  }
   $('board').innerHTML='<g fill="none">'+paths.join('')+'</g>'+symbols.join('')+terminals.join('');
 }
 function update() { draw(); props(); }
 function tab(next) {
+  if(next==='code'){
+    try{$('deck').value=netlist();}catch(err){fail(err.message);return;}
+  }
   mode=next;
   $('diagram').setAttribute('aria-pressed',mode==='diagram');
   $('code').setAttribute('aria-pressed',mode==='code');
   $('text').hidden=mode!=='code'; $('visual').hidden=mode==='code';
-  if (mode==='code') $('deck').value=netlist();
-  else update();
+  if(mode==='diagram')update();
 }
 $('diagram').onclick=()=>{
   if (mode==='code' && $('deck').value!==netlist() && !confirm('SPICE の編集を破棄して元の回路図に戻りますか？')) return;
@@ -233,10 +348,10 @@ $('add').onclick=()=>{
   selected=type+i;
   const slots=[ [200,200],[380,200],[200,70],[390,70],[90,250],[510,250],[300,170] ];
   const [x,y]=slots.find(([x,y])=>parts.every(p=>Math.hypot(p.x-x,p.y-y)>65))||[300,170];
-  parts.push(part(selected,x,y,0,defaults[type]));
+  parts.push(part(selected,x,y,0,type==='X'?available()[0]:defaults[type]));
   start=null; update();
 };
-$('clear').onclick=()=>{remember(); parts=[]; wires=[]; selected=start=null; update();};
+$('clear').onclick=()=>{remember(); parts=parts.filter(p=>p.id.startsWith('P')); wires=[]; selected=start=null; update();};
 $('undo').onclick=()=>{if(past.length){future.push(snapshot());restore(past.pop());}};
 $('redo').onclick=()=>{if(future.length){past.push(snapshot());restore(future.pop());}};
 document.addEventListener('keydown',event=>{
@@ -465,7 +580,8 @@ function fail(reason){
 function run(){
   if(worker){stop();$('status').textContent='解析を中止しました。';return;}
   setProbe(false);result=null;
-  const text=mode==='diagram'?netlist():$('deck').value;
+  let text;
+  try{text=mode==='diagram'?netlist():$('deck').value;}catch(err){fail(err.message);return;}
   $('status').className='';$('status').textContent='Shiki で解析中…';
   $('run').textContent='■　中止';$('csv').disabled=true;
   $('legend').textContent='';$('other').replaceChildren();$('plots').hidden=true;$('phase').setAttribute('hidden','');

@@ -37,5 +37,5 @@ import solver as k
   assert sp.parse_netlist(".subckt cell a b\nX1 a b cell\n.ends\nX2 in 0 cell").is_err()
   assert sp.parse_netlist(".subckt cell a b\nR1 a b 1k\n.ends wrong").is_err()
   assert sp.parse_netlist("Q1 a b 0 test\n.model test pmos").is_err()
-  assert sp.parse_netlist("M1 a b 0 0 nch\n.model nch nmos(level=2)").is_err()
+  assert sp.parse_netlist("M1 a b 0 0 nch\n.model nch nmos(level=14)").is_err()
 }

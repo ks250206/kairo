@@ -20,10 +20,16 @@
 <div class="panels">
 <section>
 <div class="bar"><div class="tabs"><button aria-pressed="true" id="diagram">回路図</button><button aria-pressed="false" id="code">SPICE</button></div>
-<select id="example" aria-label="回路例"><option value="">例を読み込む</option><option value="rc">RC 充電</option><option value="divider">分圧回路</option><option value="filter">周波数応答</option><option value="noise">抵抗の雑音</option><option value="mos">NMOS スイッチ</option><option value="bjt">NPN スイッチ</option><option value="amp">電圧フォロワ</option><option value="line">伝送線路</option><option value="four">高調波</option></select>
+<select id="example" aria-label="回路例"><option value="">例を読み込む</option><option value="rc">RC 充電</option><option value="divider">分圧回路</option><option value="filter">周波数応答</option><option value="noise">抵抗の雑音</option><option value="mos">NMOS スイッチ</option><option value="bjt">NPN スイッチ</option><option value="amp">電圧フォロワ</option><option value="cascade">階層型 RC フィルタ</option><option value="line">伝送線路</option><option value="four">高調波</option></select>
 </div>
 <div id="visual">
-<div id="tools"><select id="type" aria-label="追加する部品"><option value="R">R　抵抗</option><option value="C">C　コンデンサ</option><option value="L">L　コイル</option><option value="V">V　電圧源</option><option value="I">I　電流源</option><option value="D">D　ダイオード</option><option value="M">M　MOSFET</option><option value="Q">Q　BJT</option><option value="A">A　オペアンプ</option><option value="G">⏚　接地</option></select>
+<div class="sheets">
+<select id="sheet" aria-label="編集する階層"></select>
+<button id="createSheet">＋ サブ回路</button>
+<button id="deleteSheet" hidden>定義を削除</button>
+<button id="openSheet" hidden>内部を編集 →</button>
+</div>
+<div id="tools"><select id="type" aria-label="追加する部品"><option value="R">R　抵抗</option><option value="C">C　コンデンサ</option><option value="L">L　コイル</option><option value="V">V　電圧源</option><option value="I">I　電流源</option><option value="D">D　ダイオード</option><option value="M">M　MOSFET</option><option value="Q">Q　BJT</option><option value="A">A　オペアンプ</option><option value="X">X　サブ回路</option><option value="G">⏚　接地</option></select>
 <button id="add">＋ 追加</button><button id="undo">元に戻す</button><button id="redo">やり直す</button><button id="clear">全消去</button></div>
 <svg id="board" viewBox="0 0 600 336" aria-label="部品をドラッグで移動。端子を2つ選択して配線"></svg>
 <div class="editor-options"><select id="standard" aria-label="抵抗記号"><option value="ieee">IEEE 抵抗</option><option value="iec">IEC 抵抗</option></select>

@@ -75,8 +75,28 @@ Cl out 0 10n
 ./kairo circuits/pnp.cir &gt; pnp.csv
 ./kairo circuits/switch.cir &gt; transient.csv</code></pre>
 <p>10 Hz では利得の大きさが約 4.00、位相が約 179.93° です。外付けの 10 nF の影響で、1 MHz では約 0.0323 まで利得が低下します。</p>
-<p>NPN と PNP は 27 °C の Ebers–Moll モデルです。飽和電流 IS の既定値は 1e-16 A、順方向電流増幅率 BF は 100、逆方向 BR は 1 です。VAF はアーリー電圧で、0 または省略時はアーリー効果を無効にします。ベース電流は内部で解き、CSV の <code>I(q1)</code> にはコレクタ流入電流を出します。<a href="charge.html">電荷蓄積と内部容量</a>を指定するとターンオフ遅延も調べられます。</p>
+<p>NPN と PNP の既定温度は 27 °C です。飽和電流 IS の既定値は 1e-16 A、順方向電流増幅率 BF は 100、逆方向 BR は 1 です。VAF はアーリー電圧で、0 または省略時はアーリー効果を無効にします。ベース電流は内部で解き、CSV の <code>I(q1)</code> にはコレクタ流入電流を出します。<a href="charge.html">電荷蓄積と内部容量</a>を指定するとターンオフ遅延も調べられます。</p>
 </section>
+<section id="transport"><small>02B　 /　 DEVICE PHYSICS</small><h2>高電流での利得低下を調べる</h2>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/advanced/transport.cir">transport.cir</a> は MOS Level 2、Level 3、Gummel–Poon BJT の主要パラメータを使って 0〜3.3 V を 0.1 V 刻みで掃引します。標準 CLI で実行でき、Studio の SPICE タブにも読み込めます。</p>
+<pre><code>./kairo circuits/advanced/transport.cir &gt; dc.csv
+./kairo circuits/advanced/rolloff.cir &gt; ac.csv</code></pre>
+<p>入力が 3.3 V のとき、MOS のドレイン側負荷端 V(d2) は約 1.146 V、V(d3) は約 1.458 V、BJT のコレクタ側負荷端 V(collector) は約 0.986 V です。RD や RC がある場合、素子内部の節点電圧は別の列に出ます。</p>
+<h3>長チャネル MOS のモデル</h3>
+<pre><code>.model mod2 NMOS(LEVEL=2 VTO=0.65 KP=100u GAMMA=0.45 PHI=0.7 LAMBDA=0.02)
+.model mod3 NMOS(LEVEL=3 VTO=0.65 KP=100u GAMMA=0.45 PHI=0.7 THETA=0.15)</code></pre>
+<p>Level 2 ではチャネルに沿った空乏電荷を積分し、飽和点までの電流を求めます。長さ変調は 1/(1 − LAMBDA × |Vds|) で、分母がゼロに近い条件ではエラーになります。Level 3 では基板効果と THETA による移動度低下を計算します。有効長は L − 2 LD、RD と RS は直列抵抗です。短チャネル補正・速度飽和・サブスレッショルド・BSIM4 には外部エンジンを使ってください。</p>
+<h3>BJT の電流と電荷</h3>
+<p>高注入時にはベース電荷が増え、コレクタ電流の増加が緩やかになります。例えば BF が 100、IKF が 1 mA で逆方向電流・アーリー効果・再結合電流を無視すると、ベース電流 20 µA でコレクタ電流は約 1 mA、直流電流増幅率は約 50 です。</p>
+<table><thead><tr><th>パラメータ</th><th>役割</th></tr></thead><tbody>
+<tr><td>IKF / IKR</td><td>順方向・逆方向の高注入効果の基準電流（A）</td></tr>
+<tr><td>VAF / VAR</td><td>順方向・逆方向のアーリー電圧（V）</td></tr>
+<tr><td>NF / NR</td><td>順方向・逆方向の電流の放射係数</td></tr>
+<tr><td>ISE / NE、ISC / NC</td><td>ベース・エミッタ間、ベース・コレクタ間の再結合電流と係数</td></tr>
+<tr><td>RB / RC / RE</td><td>ベース・コレクタ・エミッタの固定直列抵抗（Ω）</td></tr>
+</tbody></table>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/advanced/rolloff.cir">rolloff.cir</a> は順方向拡散電荷 TF × IF / qb の電圧依存性を含む増幅回路です。qb は規格化ベース電荷です。交流解析では Vbe と Vbc の両方による電荷変化を、過渡解析では過去の電荷との差を使います。可変ベース抵抗や走行時間自体のバイアス依存性は扱いません。</p>
+<p>ngspice 44.2 と比較した最大絶対差は、上記の直流掃引 34 点で 0.53 µV、交流解析 26 点で 0.22 µV でした。特定の例題での比較です。リポジトリの <code>python3 tests/dynamic.py</code> と <code>python3 tests/compare_devices.py</code> で再現できます。</p></section>
 <section id="sub"><small>03　 /　 SUBCIRCUITS</small><h2>同じ回路を異なる値で再利用する</h2>
 <p><code>.subckt</code> と <code>.ends</code> で回路を定義し、X で呼び出します。端子は定義と同じ順に渡します。次の分圧器では上側の抵抗だけを変更して、6 V から 3 V と 2 V を取り出します。</p>
 <pre><code>* Independent instances with default and overridden values

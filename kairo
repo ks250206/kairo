@@ -65,10 +65,29 @@ else
 fi
 # Scope Shiki file reads to the directory containing the primary deck.
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+spool=
+cleanup() {
+  if [ -n "$spool" ]; then rm -f -- "$spool"; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 base=$(CDPATH='' cd -- "$basedir" && pwd -P)
 escaped=$(printf '%s' "$base" | sed 's/[\\"]/\\&/g')
 printf '{"files":{"root":"%s","allow":["read"]}}\n' "$escaped" > "$work/policy.json"
+if [ -x "$root/bin/kairo-core" ]; then
+  # Shiki 0.14.3 cannot AOT-compile Cli.stdin. Keep stdin within the same
+  # read-only policy boundary as includes. File runs never need to spool.
+  if [ "$1" = - ]; then
+    spool=$(mktemp "$base/.kairo-XXXXXXXX")
+    cat > "$spool"
+    input=${spool##*/}
+  else
+    input=${1##*/}
+  fi
+  "$root/bin/kairo-core" --policy "$work/policy.json" -- "$input" "$title" --rtol "$tol" --format "$format" ${trace:+--trace "$trace"} ${wave:+"$wave"} ${batch:+"$batch"}
+  exit $?
+fi
 run_kairo() {
   shiki --frontend stage0 run "$root/cli" --policy "$work/policy.json" --stdin -- --rtol "$tol" --format "$format" ${trace:+--trace "$trace"} ${wave:+"$wave"} ${batch:+"$batch"}
 }

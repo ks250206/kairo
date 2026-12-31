@@ -1,0 +1,64 @@
+import export as output
+import kairo as k
+
+pub async fn run(args: Array[String], input: String) -> Result[Unit, String] effects { Async, Console, FileSystem } {
+  let mut tol = 0.001
+  let mut wave = false
+  let mut batch = false
+  let mut chunk = false
+  let mut format = "csv"
+  let mut trace = ""
+  let mut j = 0
+  while j < args.len() {
+    if args[j] == "--wave" { wave = true }
+    else if args[j] == "--format" && j + 1 < args.len() { j += 1
+      format = args[j]
+    }
+    else if args[j] == "--trace" && j + 1 < args.len() { j += 1
+      trace = args[j]
+    }
+    else if args[j] == "--chunk" { chunk = true }
+    else if args[j] == "--cases" { batch = true }
+    else if args[j] == "--rtol" && j + 1 < args.len() {
+      j += 1
+      tol = args[j].to_f64().ok_or("expected --rtol number")?
+      if !tol.is_finite() || tol <= 0.0 || tol >= 1.0 {
+        return Err("expected 0 < rtol < 1")
+      }
+    } else {
+      return Err("unexpected option " + args[j])
+    }
+    j += 1
+  }
+  if chunk {
+    let lines = input.split("\n")
+    let mut index = 0
+    let mut group: Array[k.Case] = []
+    while index < lines.len() && lines[index] != "" {
+      let size = lines[index].to_int().ok_or("invalid batch")?
+      if size < 1 || size > lines.len() - index - 3 {
+        return Err("incomplete batch")
+      }
+      let mut body: Array[String] = []
+      for i in index + 3..<index + 3 + size { body = body.push(lines[i]) }
+      group = group.push(k.Case { labels: lines[index + 1].split(","), values: lines[index + 2].split(","), text: body.join("\n") })
+      index += size + 3
+    }
+    println(k.run_cases(group, tol, wave)?)
+    return Ok(())
+  }
+  let text = await k.expand_includes(input)?
+  if batch {
+    for c in k.cases(text)? {
+      println(c.text.split("\n").len().to_string())
+      println(c.labels.join(","))
+      println(c.values.join(","))
+      println(c.text)
+    }
+    return Ok(())
+  }
+  let jobs = k.cases(text)?
+  let table = k.run_cases(jobs, tol, wave)?
+  println(output.render(table, format, trace, jobs.len() > 1)?)
+  Ok(())
+}

@@ -60,15 +60,15 @@ fn parameters(w: Array[String], first: Int, allowed: Array[String], line: Int) -
       return Err(location(line) + "unsupported or repeated parameter " + key)
     }
     let x = number(w[j + 1], line)?
-    let positive = ["level", "is", "n", "kp", "phi", "w", "l", "bf", "br", "pb", "vje", "vjc", "vj"]
+    let positive = ["level", "nf", "nr", "ne", "nc", "is", "n", "kp", "phi", "w", "l", "bf", "br", "pb", "vje", "vjc", "vj"]
     if key != "vto" && key != "vt" && key != "it" && (x < 0.0 || (x == 0.0 && find(positive, key) >= 0)) {
       return Err(location(line) + "invalid " + key)
     }
     if find(["fc", "mj", "mje", "mjc", "mjsw", "m"], key) >= 0 && x >= 1.0 {
       return Err(location(line) + "expected " + key + " below 1")
     }
-    if key == "level" && x != 1.0 {
-      return Err(location(line) + "only MOS level 1 is supported")
+    if key == "level" && x != 1.0 && x != 2.0 && x != 3.0 {
+      return Err(location(line) + "expected MOS level 1, 2 or 3")
     }
     p = p.insert(key, x)
     j += 2
@@ -82,8 +82,8 @@ fn model(w: Array[String], line: Int) -> Result[Model, String] {
   }
   let kind = w[2]
   let mut allowed = ["is", "n", "cjo", "tt", "vj", "m", "fc"]
-  if kind == "nmos" || kind == "pmos" { allowed = ["level", "kp", "vto", "lambda", "gamma", "phi", "is", "cgso", "cgdo", "cgbo", "cbd", "cbs", "cj", "pb", "mj", "fc", "cjsw", "mjsw"] }
-  else if kind == "npn" || kind == "pnp" { allowed = ["is", "bf", "br", "vaf", "tf", "tr", "cje", "cjc", "vje", "vjc", "mje", "mjc", "fc"] }
+  if kind == "nmos" || kind == "pmos" { allowed = ["level", "theta", "ld", "rd", "rs", "kp", "vto", "lambda", "gamma", "phi", "is", "cgso", "cgdo", "cgbo", "cbd", "cbs", "cj", "pb", "mj", "fc", "cjsw", "mjsw"] }
+  else if kind == "npn" || kind == "pnp" { allowed = ["is", "bf", "br", "vaf", "var", "ikf", "ikr", "nf", "nr", "ise", "ne", "isc", "nc", "rb", "rc", "re", "tf", "tr", "cje", "cjc", "vje", "vjc", "mje", "mjc", "fc"] }
   else if kind == "sw" || kind == "csw" {
     let keys = if kind == "sw" { ["ron", "roff", "vt", "vh"] } else { ["ron", "roff", "it", "ih"] }
     return Ok(Model { name: w[1], kind: kind, values: parameters(w, 3, keys, line)? })
@@ -106,21 +106,29 @@ fn semiconductor(w: Array[String], pins: Array[Int], models: Array[Model], line:
     }
     if kind == "q" && (m.kind == "npn" || m.kind == "pnp") && w.len() == 5 {
       let e = k.bjt(pins[0], pins[1], pins[2], m.kind == "pnp", p.get("is").unwrap_or(1e-16), p.get("bf").unwrap_or(100.0), p.get("br").unwrap_or(1.0), p.get("vaf").unwrap_or(0.0))
-      return k.bjt_storage(e, p.get("tf").unwrap_or(0.0), p.get("tr").unwrap_or(0.0),
+      let device = k.gummel_poon(e, p.get("ikf").unwrap_or(0.0), p.get("ikr").unwrap_or(0.0), p.get("var").unwrap_or(0.0),
+        p.get("nf").unwrap_or(1.0), p.get("nr").unwrap_or(1.0), p.get("ise").unwrap_or(0.0), p.get("ne").unwrap_or(1.5),
+        p.get("isc").unwrap_or(0.0), p.get("nc").unwrap_or(2.0))?
+      return k.bjt_storage(device, p.get("tf").unwrap_or(0.0), p.get("tr").unwrap_or(0.0),
         p.get("cje").unwrap_or(0.0), p.get("cjc").unwrap_or(0.0), p.get("vje").unwrap_or(0.75), p.get("vjc").unwrap_or(0.75),
         p.get("mje").unwrap_or(0.33), p.get("mjc").unwrap_or(0.33), p.get("fc").unwrap_or(0.5))
     }
     if kind == "m" && (m.kind == "nmos" || m.kind == "pmos") {
       let geometry = parameters(w, 6, ["w", "l", "ad", "as", "pd", "ps"], line)?
       let width = geometry.get("w").unwrap_or(1e-4)
-      let length = geometry.get("l").unwrap_or(1e-4)
+      let length = geometry.get("l").unwrap_or(1e-4) - 2.0 * p.get("ld").unwrap_or(0.0)
+      if length <= 0.0 {
+        return Err(location(line) + "expected L > 2 LD")
+      }
       let ratio = width / length
       let beta = p.get("kp").unwrap_or(2e-5) * ratio
       let e = k.mosfet(pins[0], pins[1], pins[2], pins[3], m.kind == "pmos", p.get("vto").unwrap_or(0.0), beta, p.get("lambda").unwrap_or(0.0), p.get("gamma").unwrap_or(0.0), p.get("phi").unwrap_or(0.6))
       let cj = p.get("cj").unwrap_or(0.0)
       let cbd = p.get("cbd").unwrap_or(cj * geometry.get("ad").unwrap_or(0.0))
       let cbs = p.get("cbs").unwrap_or(cj * geometry.get("as").unwrap_or(0.0))
-      let device = k.mos_parasitics(e, p.get("is").unwrap_or(1e-14),
+      let level = if p.get("level").unwrap_or(1.0) == 3.0 { 3 } else if p.get("level").unwrap_or(1.0) == 2.0 { 2 } else { 1 }
+      let channel = k.mos_level(e, level, p.get("theta").unwrap_or(0.0))?
+      let device = k.mos_parasitics(channel, p.get("is").unwrap_or(1e-14),
         width * p.get("cgso").unwrap_or(0.0), width * p.get("cgdo").unwrap_or(0.0), length * p.get("cgbo").unwrap_or(0.0),
         cbd, cbs, p.get("pb").unwrap_or(0.8), p.get("mj").unwrap_or(0.5), p.get("fc").unwrap_or(0.5))?
       let side = p.get("cjsw").unwrap_or(0.0)
@@ -130,6 +138,49 @@ fn semiconductor(w: Array[String], pins: Array[Int], models: Array[Model], line:
     return Err(location(line) + "model mismatch or unsupported instance parameters on " + w[0])
   }
   Err(location(line) + "unknown model " + name)
+}
+
+// Expand terminal resistances after subcircuit scoping, before resolving
+// current references. A collision must never silently join an internal node.
+fn series_devices(records: Array[h.Statement], models: Array[Model]) -> Result[Array[h.Statement], String] {
+  let mut needed = false
+  for m in models {
+    for key in ["rc", "rb", "re", "rd", "rs"] { if m.values.get(key).unwrap_or(0.0) > 0.0 { needed = true } }
+  }
+  if !needed {
+    return Ok(records)
+  }
+  let mut reserved: Map[String, Int] = Map.new()
+  for rec in records {
+    for token in rec.tokens { reserved = reserved.insert(token, 1) }
+  }
+  let mut out: Array[h.Statement] = []
+  let mut series: Array[h.Statement] = []
+  for rec in records {
+    let mut w = rec.tokens
+    let mos = w[0].starts_with("m")
+    let index = if mos { 5 } else { 4 }
+    if (mos || w[0].starts_with("q")) && w.len() > index {
+      let keys = if mos { ["rd", "", "rs"] } else { ["rc", "rb", "re"] }
+      for m in models {
+        if m.name != w[index] { continue }
+        for j in 0..<3 {
+          let value = m.values.get(keys[j]).unwrap_or(0.0)
+          if value <= 0.0 { continue }
+          let tag = w[0] + "." + keys[j]
+          let node = rec.path + tag + ".int"
+          if reserved.get(node).is_some() {
+            return Err(location(rec.line) + "reserved internal node " + node)
+          }
+          series = series.push(h.Statement { tokens: ["r." + tag, w[j + 1], node, value.to_string()], line: rec.line, path: rec.path })
+          w[j + 1] = node
+        }
+      }
+    }
+    out = out.push(h.Statement { tokens: w, line: rec.line, path: rec.path })
+  }
+  for rec in series { out = out.push(rec) }
+  Ok(out)
 }
 
 pub struct Setting { pub field: String, pub index: Int, pub value: F64 }
@@ -291,14 +342,14 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
     }
     statements = statements.push(h.Statement { tokens: w, line: line, path: "" })
   }
-  let flat = h.flatten(statements)?
+  let records = h.flatten(statements)?
   let mut method = "be"
   let mut temp = 27.0
   let mut spectrum: Array[String] = []
   let mut initial: Array[Setting] = []
   let mut measures: Array[Array[String]] = []
   let mut models: Array[Model] = []
-  for rec in flat {
+  for rec in records {
     let w = rec.tokens
     let line = rec.line
     if w[0] == ".measure" || w[0] == ".meas" { measures = measures.push(w) }
@@ -334,6 +385,7 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
       origin = line
     }
   }
+  let flat = series_devices(records, models)?
   let mut nodes = ["0"]
   let mut names: Array[String] = []
   let mut parts: Array[k.Part] = []

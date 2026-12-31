@@ -60,6 +60,35 @@ pub fn bjt(c: Int, b: Int, e: Int, pnp: Bool, saturation: F64, bf: F64, br: F64,
   Part { couplings: [], code: [], links: [], kind: "Q", a: c, b: e, control: b, bulk: 0, value: saturation, thermal: 0.025864925786, params: [sign, bf, br, vaf] }
 }
 
+// Long-channel subsets. The external geometry has already been applied to KP.
+pub fn mos_level(e: Part, level: Int, theta: F64) -> Result[Part, String] {
+  if e.kind != "M" || level < 1 || level > 3 || !theta.is_finite() || theta < 0.0 || (theta != 0.0 && level != 3) || (level == 3 && e.params[2] != 0.0) {
+    return Err("expected MOS Level 1/2 with LAMBDA or Level 3 with THETA")
+  }
+  let p = e.params
+  Ok(Part { kind: e.kind, a: e.a, b: e.b, control: e.control, bulk: e.bulk, value: e.value, thermal: e.thermal,
+    params: [p[0], p[1], p[2], p[3], p[4], level.to_f64(), theta], links: e.links, code: [], couplings: []
+  })
+}
+
+fn reciprocal(x: F64) -> F64 { if x == 0.0 { 0.0 } else { 1.0 / x } }
+
+/// Modified Gummel-Poon transport. Apply before bjt_storage when NF or NR differs from 1.
+pub fn gummel_poon(e: Part, ikf: F64, ikr: F64, var: F64, nf: F64, nr: F64, ise: F64, ne: F64, isc: F64, nc: F64) -> Result[Part, String] {
+  if e.kind != "Q" || e.links.len() != 0 || nf <= 0.0 || nr <= 0.0 || ne <= 0.0 || nc <= 0.0 {
+    return Err("expected a bare BJT and positive emission coefficients")
+  }
+  for x in [ikf, ikr, var, nf, nr, ise, ne, isc, nc] {
+    if !x.is_finite() || x < 0.0 {
+      return Err("invalid Gummel-Poon parameter")
+    }
+  }
+  let p = e.params
+  Ok(Part { kind: e.kind, a: e.a, b: e.b, control: e.control, bulk: e.bulk, value: e.value, thermal: e.thermal,
+    params: [p[0], p[1], p[2], p[3], reciprocal(ikf), reciprocal(ikr), reciprocal(var), nf, nr, ise, ne, isc, nc], links: [], code: [], couplings: []
+  })
+}
+
 fn attach(e: Part, links: Array[ch.Link]) -> Result[Part, String] {
   let mut active: Array[ch.Link] = []
   for t in links {
@@ -124,10 +153,15 @@ pub fn bjt_storage(e: Part, tf: F64, tr: F64, cje: F64, cjc: F64, vje: F64, vjc:
     return Err("expected BJT")
   }
   let sign = e.params[0]
-  return attach(e, [
-    junction(e.control, e.b, sign, 0.0, 0.0, tf * e.value, cje, vje, mje, fc),
-    junction(e.control, e.a, sign, -1.0, 0.0, tr * e.value, cjc, vjc, mjc, fc)
-  ])
+  let be = junction(e.control, e.b, sign, 0.0, 0.0, tf * e.value, cje, vje, mje, fc)
+  let bc = junction(e.control, e.a, sign, -1.0, 0.0, tr * e.value, cjc, vjc, mjc, fc)
+  attach(e, [set_emission(be, e.thermal * e.params.get(7).unwrap_or(1.0)), set_emission(bc, e.thermal * e.params.get(8).unwrap_or(1.0))])
+}
+
+fn set_emission(t: ch.Link, vt: F64) -> ch.Link {
+  ch.Link { a: t.a, b: t.b, sign: t.sign, drain: t.drain, saturation: t.saturation, emission: vt,
+    diffusion: t.diffusion, cap: t.cap, potential: t.potential, grade: t.grade, fc: t.fc
+  }
 }
 
 fn source_law(a: Int, b: Int, kind: String, code: Array[ex.Op], time: F64) -> Part {
@@ -309,15 +343,43 @@ fn channel(e: Part, u: Bias, seed: Bool) -> Law {
   let gamma = e.params[3]
   let body = u.z - shift
   let root = phi.sqrt()
-  // SPICE Level 1 uses a linear continuation for forward substrate bias.
-  let r = if body <= 0.0 { (phi - body).sqrt() } else { (root - body / (2.0 * root)).max(0.0) }
+  let level = e.params.get(5).unwrap_or(1.0)
+  let r = if body <= 0.0 { (phi - body).sqrt() } else if level == 1.0 { (root - body / (2.0 * root)).max(0.0) } else { root / (1.0 + 0.5 * body / phi) }
+  let dr = if body <= 0.0 { -0.5 / r } else if level != 1.0 { -0.5 * r * r / (phi * root) } else if r > 0.0 { -0.5 / root } else { 0.0 }
   let over = (u.x - shift - e.params[1] - gamma * (r - root)).max(0.0)
-  let pinch = v.min(over)
-  let modulation = 1.0 + e.params[2] * v
-  let ids = e.value * pinch * (over - 0.5 * pinch)
-  let gm = e.value * pinch * modulation
-  let gb = if r > 0.0 { gm * gamma / (2.0 * r.max(root)) } else { 0.0 }
-  let slope = e.value * (over - pinch) * modulation + ids * e.params[2]
+  let mut pinch = v.min(over)
+  let mut modulation = 1.0 + e.params[2] * v
+  let mut ids = e.value * pinch * (over - 0.5 * pinch)
+  let mut gm = e.value * pinch * modulation
+  let mut gb = -gm * gamma * dr
+  let mut slope = e.value * (over - pinch) * modulation + ids * e.params[2]
+  if level == 2.0 && over > 0.0 {
+    // Integrate the depletion term along the channel up to pinch-off.
+    // The normalized channel voltage solves p + gamma*(sqrt(r²+p)-r) = over.
+    let b = r + gamma * 0.5
+    let delta = over / ((b * b + over).sqrt() + b)
+    pinch = v.min(delta * (2.0 * r + delta))
+    let end = (r * r + pinch).sqrt()
+    let rise = pinch / (end + r)
+    let integral = rise * rise * (r + 2.0 * rise / 3.0)
+    let fraction = 1.0 - e.params[2] * v
+    // Bound trial iterations beyond pinch-off. Reject an invalid final bias.
+    modulation = 1.0 / fraction.max(1e-6)
+    ids = e.value * (pinch * (over - 0.5 * pinch) - gamma * integral)
+    gm = e.value * pinch * modulation
+    gb = -2.0 * e.value * r * dr * gamma * rise * modulation
+    slope = e.value * (over - pinch - gamma * rise).max(0.0) * modulation
+    if fraction > 1e-6 { slope += ids * e.params[2] * modulation * modulation }
+  } else if level == 3.0 && over > 0.0 {
+    let theta = e.params[6]
+    let body_factor = 1.0 + gamma / (4.0 * r)
+    pinch = v.min(over / body_factor)
+    modulation = 1.0 / (1.0 + theta * over)
+    ids = e.value * pinch * (over - 0.5 * body_factor * pinch)
+    gm = (e.value * pinch - ids * theta * modulation) * modulation
+    gb = -gm * gamma * dr + e.value * modulation * pinch * pinch * gamma * dr / (8.0 * r * r)
+    slope = e.value * (over - body_factor * pinch).max(0.0) * modulation
+  }
   let dir = if reverse { -1.0 } else { 1.0 }
   let gd = if reverse { slope + gm + gb } else { slope }
   let offset = e.params[0] * (dir * (ids * modulation - gm * u.x - gb * u.z) - gd * u.y)
@@ -326,18 +388,68 @@ fn channel(e: Part, u: Bias, seed: Bool) -> Law {
   Law { offset: offset, gd: gd + start, gm: dir * gm, gb: dir * gb }
 }
 
+// Inverse base charge and its derivatives with respect to Vbe and Vbc.
+fn base_factor(p: Array[F64], u: Bias, f: F64, r: F64, df: F64, dr: F64) -> (F64, F64, F64) {
+  let early = reciprocal(p[3])
+  let reverse = p.get(6).unwrap_or(0.0)
+  let high_f = p.get(4).unwrap_or(0.0)
+  let high_r = p.get(5).unwrap_or(0.0)
+  // Reciprocal normalized base charge 1/qb = 2 (1 - Vbc/VAF - Vbe/VAR) / (1 + sqrt(1+4q2)).
+  let root = (1.0 + 4.0 * (f * high_f + r * high_r)).max(1e-30).sqrt()
+  let scale = 2.0 / (1.0 + root)
+  let transfer = (1.0 - early * u.y - reverse * u.x) * scale
+  let dx = -scale * (reverse + transfer * df * high_f / root)
+  let dy = -scale * (early + transfer * dr * high_r / root)
+  (transfer, dx, dy)
+}
+
+// The B-E diffusion term is TF * IF / qb. Its derivative with respect to
+// Vbc contributes to the *base-emitter* current, not to the collector.
+fn forward_charge(e: Part, t: ch.Link, u: Bias) -> (F64, F64, F64) {
+  let depletion = junction(t.a, t.b, t.sign, 0.0, 0.0, 0.0, t.cap, t.potential, t.grade, t.fc)
+  let (q, c) = ch.charge_at(depletion, u.x)
+  let vr = e.thermal * e.params.get(8).unwrap_or(1.0)
+  let ef = e.value * (u.x / t.emission).exp()
+  let er = e.value * (u.y / vr).exp()
+  let f = ef - e.value
+  let df = ef / t.emission
+  let (inv, dx, dy) = base_factor(e.params, u, f, er - e.value, df, er / vr)
+  let tf = t.diffusion / e.value
+  (q + tf * f * inv, c + tf * (df * inv + f * dx), tf * f * dy)
+}
+
+pub fn stored_charge(e: Part, t: ch.Link, v: Array[F64]) -> (F64, F64) {
+  if e.kind == "Q" && t.drain == 0.0 && t.diffusion > 0.0 {
+    let (q, c, _) = forward_charge(e, t, point(e, v))
+    return (q, c)
+  }
+  ch.charge_at(t, t.sign * (v[t.a] - v[t.b]))
+}
+
 fn bipolar(e: Part, u: Bias, base: Bool) -> Law {
-  let ef = e.value * (u.x / e.thermal).exp()
-  let er = e.value * (u.y / e.thermal).exp()
+  let p = e.params
+  let vf = e.thermal * p.get(7).unwrap_or(1.0)
+  let vr = e.thermal * p.get(8).unwrap_or(1.0)
+  let ef = e.value * (u.x / vf).exp()
+  let er = e.value * (u.y / vr).exp()
   let f = ef - e.value
   let r = er - e.value
-  let early = if e.params[3] > 0.0 { 1.0 / e.params[3] } else { 0.0 }
-  let factor = 1.0 - early * u.y
-  let bf = e.params[1]
-  let br = e.params[2]
-  let current = if base { f / bf + r / br } else { (f - r) * factor - r / br }
-  let dx = if base { ef / e.thermal / bf } else { ef / e.thermal * factor }
-  let dy = if base { er / e.thermal / br } else { -er / e.thermal * (factor + 1.0 / br) - (f - r) * early }
+  let df = ef / vf
+  let dr = er / vr
+  let (transfer, dx_q, dy_q) = base_factor(p, u, f, r, df, dr)
+  let transport = (f - r) * transfer
+  let dx_t = df * transfer + (f - r) * dx_q
+  let dy_t = -dr * transfer + (f - r) * dy_q
+  let ve = e.thermal * p.get(10).unwrap_or(1.5)
+  let vc = e.thermal * p.get(12).unwrap_or(2.0)
+  let ise = p.get(9).unwrap_or(0.0)
+  let isc = p.get(11).unwrap_or(0.0)
+  let le = if ise > 0.0 { ise * (u.x / ve).exp() } else { 0.0 }
+  let lc = if isc > 0.0 { isc * (u.y / vc).exp() } else { 0.0 }
+  let reverse_base = r / p[2] + lc - isc
+  let current = if base { f / p[1] + le - ise + reverse_base } else { transport - reverse_base }
+  let dx = if base { df / p[1] + le / ve } else { dx_t }
+  let dy = if base { dr / p[2] + lc / vc } else { dy_t - dr / p[2] - lc / vc }
   Law { offset: e.params[0] * (current - dx * u.x - dy * u.y), gd: -dy, gm: dx + dy, gb: 0.0 }
 }
 
@@ -567,6 +679,39 @@ fn assemble(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Arra
       let first = if link.a == e.control { u.x } else { u.z }
       let second = if link.b == e.a { drain } else if link.b == e.bulk && e.kind == "M" { u.z } else { 0.0 }
       let voltage = if e.kind == "D" { u.x } else { sign * (first - second) }
+      if e.kind == "Q" && link.drain == 0.0 && link.diffusion > 0.0 {
+        if dt == 0.0 && omega == 0.0 { continue }
+        let (q, dx, dy) = forward_charge(e, link, u)
+        let mut offset = 0.0
+        if dt > 0.0 {
+          let (old, _) = stored_charge(e, link, prev.v)
+          let mut history = old
+          if hist.weight != 0.0 {
+            let (older, _) = stored_charge(e, link, hist.old.v)
+            history += hist.weight * (old - older)
+          }
+          offset = sign * (q - history - dx * u.x - dy * u.y) / dt
+        }
+        if !offset.is_finite() || !dx.is_finite() || !dy.is_finite() {
+          return Err("BJT charge overflow")
+        }
+        for block in 0..<blocks {
+          let other = if blocks == 2 { (1 - block) * m } else { 0 }
+          let factor = if dt > 0.0 { 1.0 / dt } else if block == 0 { -omega } else { omega }
+          for end in [e.control, e.b] {
+            if end == 0 { continue }
+            let dir = if end == e.control { 1.0 } else { -1.0 }
+            let row = (block * m + end - 1) * size + other
+            for j in 0..<3 {
+              let pin = if j == 0 { e.control } else if j == 1 { e.b } else { e.a }
+              let cap = if j == 0 { dx + dy } else if j == 1 { -dx } else { -dy }
+              if pin > 0 { entries = entries.push(Entry { index: row + pin - 1, value: dir * factor * cap }) }
+            }
+            if dt > 0.0 { rhs[end - 1] -= dir * offset }
+          }
+        }
+        continue
+      }
       let law = ch.stamp(link, voltage, prev.v, dt, omega, hist.old.v, hist.weight)?
       stamps = stamps.push(law)
       owners = owners.push(j)
@@ -624,10 +769,131 @@ fn limited(old: F64, next: F64, thermal: F64) -> F64 {
   next
 }
 
+// Eliminate the branch currents of an ordered passive RC ladder locally.
+// The two ends may be grounded, current-driven or clamped by voltage sources.
+// Retain the series/parallel conductance form to avoid subtracting nearly
+// equal diagonal terms in the tridiagonal elimination.
+fn ladder(parts: Array[Part], n: Int, prev: State, dt: F64, hist: History) -> Result[State, String] {
+  if dt > 0.0 {
+    if prev.v[0] != 0.0 {
+      return Err("incompatible previous state")
+    }
+    for x in prev.v { if !x.is_finite() {
+      return Err("invalid voltage")
+    }
+    }
+    for x in prev.i { if !x.is_finite() {
+      return Err("invalid current")
+    }
+    }
+  }
+  let mut shunt = Array.filled(n + 1, 0.0)
+  let mut series = Array.filled(n + 1, 0.0)
+  let mut rhs = Array.filled(n + 1, 0.0)
+  let mut fixed = Array.filled(n + 1, false)
+  let mut v = Array.filled(n + 1, 0.0)
+  let mut currents = Array.filled(parts.len(), 0.0)
+  let mut conductance = Array.filled(parts.len(), 0.0)
+  for j in 0..<parts.len() {
+    let e = parts[j]
+    let a = e.a
+    let b = e.b
+    let high = if a > b { a } else { b }
+    let low = a + b - high
+    if e.kind == "V" {
+      if fixed[high] {
+        return Err("parallel ideal voltage sources")
+      }
+      fixed[high] = true
+      v[high] = if a == 0 { -e.value } else { e.value }
+      continue
+    }
+    let mut g = 0.0
+    let mut offset = 0.0
+    if e.kind == "I" { offset = e.value }
+    else if e.kind == "R" { g = 1.0 / e.value }
+    else if dt > 0.0 {
+      g = e.value / dt
+      let recent = prev.v[a] - prev.v[b]
+      let old = hist.old.v[a] - hist.old.v[b]
+      offset = -g * (recent + hist.weight * (recent - old))
+      if hist.trap { offset -= prev.i[j] }
+    }
+    conductance[j] = g
+    currents[j] = offset
+    if low == 0 { shunt[high] += g }
+    else if g != 0.0 { series[low] += g }
+    rhs[a] -= offset
+    rhs[b] += offset
+  }
+  for i in 1..=n {
+    let g = series[i]
+    if fixed[i] {
+      if i < n {
+        shunt[i + 1] += g
+        rhs[i + 1] += g * v[i]
+      }
+      series[i] = 0.0
+      continue
+    }
+    let divisor = g + shunt[i]
+    if divisor <= 0.0 || !divisor.is_finite() {
+      return Err("singular RC ladder or conductance overflow")
+    }
+    let factor = g / divisor
+    series[i] = factor
+    v[i] = rhs[i] / divisor
+    if i < n {
+      shunt[i + 1] += factor * shunt[i]
+      rhs[i + 1] += factor * rhs[i]
+    }
+  }
+  for j in 1..<n {
+    let i = n - j
+    v[i] += series[i] * v[i + 1]
+  }
+  let mut load = Array.filled(n + 1, 0.0)
+  for j in 0..<parts.len() {
+    let e = parts[j]
+    currents[j] += conductance[j] * (v[e.a] - v[e.b])
+    load[e.a] += currents[j]
+    load[e.b] -= currents[j]
+  }
+  for j in 0..<parts.len() {
+    let e = parts[j]
+    if e.kind == "V" { currents[j] = if e.a == 0 { load[e.b] } else { -load[e.a] } }
+    if !currents[j].is_finite() {
+      return Err("non-finite ladder current")
+    }
+  }
+  for x in v { if !x.is_finite() {
+    return Err("non-finite ladder voltage")
+  }
+  }
+  Ok(State { v: v, i: currents, latched: [] })
+}
+
+fn ordered_rc(parts: Array[Part]) -> Bool {
+  for e in parts {
+    if e.kind == "I" { continue }
+    if e.kind != "V" && e.kind != "R" && e.kind != "C" {
+      return false
+    }
+    if e.a == 0 || e.b == 0 { continue }
+    if e.kind == "V" || (e.a != e.b + 1 && e.b != e.a + 1) {
+      return false
+    }
+  }
+  true
+}
+
 fn operating(parts: Array[Part], prev: State, dt: F64, hist: History, gmin: F64) -> Result[State, String] {
   let n = validate(parts)?
   if (dt > 0.0 || prev.v.len() > 0) && (prev.v.len() != n + 1 || prev.i.len() != parts.len()) {
     return Err("incompatible previous state")
+  }
+  if n + parts.len() >= 64 && gmin == 0.0 && ordered_rc(parts) {
+    return ladder(parts, n, prev, dt, hist)
   }
   let mut junction = Array.filled(parts.len(), Bias { x: 0.0, y: 0.0, z: 0.0 })
   if prev.v.len() > 0 {
@@ -684,6 +950,12 @@ fn operating(parts: Array[Part], prev: State, dt: F64, hist: History, gmin: F64)
       // Never return a solution that relies on the temporary channel conductance.
       if seed { seed = false }
       else {
+        for j in 0..<parts.len() {
+          let device = parts[j]
+          if device.kind == "M" && device.params.get(5).unwrap_or(1.0) == 2.0 && device.params[2] * junction[j].y.abs() >= 1.0 - 1e-6 {
+            return Err("MOS Level 2 requires LAMBDA * abs(Vds) below 1")
+          }
+        }
         if switches.len() == 0 {
           return Ok(s)
         }

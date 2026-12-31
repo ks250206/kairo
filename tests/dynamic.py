@@ -54,3 +54,14 @@ if __name__ == "__main__":
         assert math.isclose(float(row["real_per_s"]), float(ref[f"v({row['kind']}(1))_re"]), rel_tol=1e-8)
         assert float(row["imag_rad_per_s"]) == 0
     print("Lead-lag pole and zero OK")
+
+    actual = run("transport")
+    reference = run("transport", "--engine", "ngspice", "--rtol", "1e-9")
+    assert len(actual) == len(reference) == 34
+    for row, ref in zip(actual, reference):
+        assert math.isclose(float(row["sweep_vg"]), float(ref["v(v-sweep)"]), abs_tol=1e-10)
+    for name in ["d2", "d3", "collector", "base"]:
+        key = f"v({name})"
+        error = max(abs(float(row[key])-float(ref[key])) for row, ref in zip(actual, reference))
+        print(f"transport {key}: {len(actual)} points, max error {error:.5g} V")
+        assert error < 2e-6

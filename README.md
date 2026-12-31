@@ -8,14 +8,14 @@ Shiki で電子回路の節点電圧と枝電流を計算するライブラリ�
 
 **[kairo Studio をブラウザで開く](https://ks250206.github.io/kairo/studio.html)** · [操作ガイドと解析リファレンス](https://ks250206.github.io/kairo/reference.html)
 
-Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウザ内の Worker で実行します。MOSFET・BJT・オペアンプも配置できます。端子をプローブで選択し、波形の重ね表示、XY 表示、交流のボード線図で解析できます。回路図は JSON、ネットリストは SPICE、解析結果は CSV で保存できます。
+Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウザ内の Worker で実行します。MOSFET・BJT・オペアンプも配置できます。「階層型 RC フィルタ」の例では、2 つの X 部品が共有するサブ回路を「内部を編集」から変更できます。端子をプローブで選択し、波形の重ね表示、XY 表示、交流のボード線図で解析できます。回路図は JSON、ネットリストは SPICE、解析結果は CSV で保存できます。
 
 | 機能 | Shiki ライブラリ・標準 CLI | オプション |
 | --- | --- | --- |
 | 温度・初期状態 | `.temp`、抵抗 TC、半導体の簡易温度補正、`.ic`、`.nodeset`、C/L の IC | ngspice の各デバイスモデル |
 | 条件の変更 | `.step param`、温度リスト、再現可能な一様分布の `.mc` | Python 3.10+ で `--jobs` 並列実行 |
 | 解析 | `.noise`、`.tf`、`.sens`、`.fft`、`.four`、THD、線形集中定数回路の `.pz` | ngspice の極・零点解析 |
-| 素子 | K 結合コイル、MOS Level 1、Ebers–Moll BJT、SW・CSW、無損失伝送線路 T | ngspice の MOS Level 2/3、BSIM4、Gummel–Poon |
+| 素子 | K 結合コイル、MOS Level 1、長チャネル Level 2/3、Gummel–Poon BJT の主要パラメータ、SW・CSW、無損失伝送線路 T | ngspice の BSIM4 など |
 | モデルの再利用 | `.func`、`.lib file section`、`.include`、サブ回路 | ngspice 互換の外部モデル |
 | 過渡 | BE、Gear 2、台形則、auto、PWL・EXP・SFFM・AM | [クロック付き FF と RC 負荷](circuits/advanced/mixed.cir) |
 | 出力 | CSV、JSON、ASCII RAW、SVG | Python 3.10+ で KiCad XML 変換 |
@@ -27,6 +27,8 @@ Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウ
 ./kairo circuits/advanced/transformer.cir
 ./kairo circuits/thermal.cir
 
+./kairo circuits/advanced/transport.cir
+./kairo circuits/advanced/rolloff.cir
 ./kairo circuits/advanced/switches.cir
 ./kairo circuits/advanced/line.cir
 ./kairo circuits/advanced/mixed.cir
@@ -38,7 +40,7 @@ Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウ
 ./kairo --jobs 4 --format json circuits/monte.cir > samples.json
 ./kairo --kicad circuits/divider.xml | ./kairo -
 
-# 高度な半導体モデルの例には Python 3.10 以降と ngspice が必要
+# BSIM4 を含む例には Python 3.10 以降と ngspice が必要
 ./kairo --engine ngspice circuits/advanced/models.cir
 ```
 
@@ -50,14 +52,29 @@ Studio は Shiki ライブラリを JavaScript にコンパイルし、ブラウ
 
 スイッチのヒステリシスを保持するため、`State` に `latched: Array[Bool]` が加わりました。`zero` や `dc` で初期化するコードはそのまま使えます。初期状態を構造体リテラルで直接作る場合は `latched: []` を追加し、次のステップには返された状態をそのまま渡してください。
 
-## 試してみる
+## Linux x86-64 向けネイティブ CLI
+
+[GitHub Actions](https://github.com/ks250206/kairo/actions/workflows/test.yml) で成功したビルドの Artifacts から `kairo-linux-x86_64` をダウンロードし、ZIP を展開してください。中のアーカイブには AOT コンパイルした解析エンジン、シェル起動スクリプト、回路例が含まれます。標準の解析には Shiki のインストールは不要です。
+
+```sh
+sha256sum -c kairo-0.7.0-linux-x86_64.tar.gz.sha256
+tar -xzf kairo-0.7.0-linux-x86_64.tar.gz
+cd kairo-0.7.0-linux-x86_64
+./kairo circuits/advanced/transport.cir
+```
+
+Shiki 0.14.3 の [Cli.stdin の制約](https://github.com/ks250206/shiki-lang/issues/1214) に対応するため、ネイティブ版で標準入力を使うときだけ、現在のディレクトリに一時ファイルを作って終了時に削除します。書き込めない場所では回路ファイルを指定してください。`.include` はどちらも入力ディレクトリ以下に限定されます。
+
+## ソースから試してみる
 
 [Shiki 0.14.3](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3) の CLI を PATH に置きます。Linux x86_64 では展開後に必要に応じて `chmod +x shiki` を実行してください。
 
 ```sh
 git clone https://github.com/ks250206/kairo
 cd kairo
-shiki --frontend stage0 test
+shiki --frontend stage0 test --timeout-ms 180000
+# Linux 向けの配布アーカイブを target/ に作る場合
+sh cli/build-native.sh
 (cd examples/divider && shiki --frontend stage0 run)
 (cd examples/charge && shiki --frontend stage0 run > charge.csv)
 (cd examples/filter && shiki --frontend stage0 run > filter.csv)
@@ -160,7 +177,9 @@ RL out 0 1k
 ```
 
 - MOSFET は `M1 drain gate source bulk nch W=10u L=1u` の 4 端子です。NMOS・PMOS の Level 1 で VTO、KP、LAMBDA、GAMMA、PHI を指定できます。Shiki の `mosfet(d,g,s,bulk,pmos,vto,beta,lambda,gamma,phi)` には beta = KP × W/L を渡します。PMOS のしきい値は通常負です。
+- [Level 2/3 の例](circuits/advanced/transport.cir) では Level 2 でチャネルに沿った空乏電荷を積分し、Level 3 で THETA による移動度低下を計算します。`mos_level(part, level, theta)` で選択できます。LD、RD、RS はネットリストから指定できます。Level 2 は LAMBDA × |Vds| が 1 未満の範囲を使います。Level 3 の LAMBDA、短チャネル補正、速度飽和、サブスレッショルドは対象外です。
 - BJT は `Q1 collector base emitter np` の 3 端子です。NPN・PNP の Ebers–Moll モデルに IS、BF、BR、VAF を指定できます。Shiki では `bjt(c,b,e,pnp,saturation,bf,br,vaf)` を呼びます。VAF が 0 ならアーリー効果は無効です。
+- Gummel–Poon の高注入効果 IKF・IKR、逆アーリー電圧 VAR、放射係数 NF・NR、再結合電流 ISE・ISC と NE・NC に対応します。`gummel_poon(part, ikf, ikr, var, nf, nr, ise, ne, isc, nc)` は `bjt_storage` の前に呼びます。[高注入時の交流応答](circuits/advanced/rolloff.cir) では TF による順方向拡散電荷にもベース電荷の補正を適用します。RB・RC・RE はネットリスト内で固定抵抗に展開します。可変ベース抵抗やバイアス依存の走行時間は含みません。
 - `.subckt 名前 端子... params: r=1k` から `.ends` までを定義し、`X1 節点... 名前 r=2k` で呼び出します。内部の `{r}` は指定値に置換されます。内部節点、素子、ローカルモデルはインスタンスごとに独立します。定義はトップレベルに置きます。呼び出しは最大 24 階層、展開時の文と呼び出しは合計 4096 件までです。
 
 ### 半導体内部の電荷とスイッチング
@@ -219,6 +238,8 @@ fn main() -> Result[Unit, String] effects { Console } {
 ## 計算方法と制約
 
 [ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組みます。接地以外の節点数、部品数、BJT 数の合計を N とすると、方程式の数は直流・過渡で N、交流で 2N です。64 未満は密行列の `std.linalg.solve`、64 以上は非ゼロ要素を集めて `std.sparse.solve` の疎行列 LU 分解で解きます。
+
+節点番号順に隣り合う RC ラダーでは、接地以外の節点数と部品数の合計が 64 以上になると、直流動作点と過渡ステップに三重対角行列の消去法を使います。接地基準の電圧源と独立電流源を使えます。一般の配線や他の素子を含む場合は従来のソルバーに戻ります。
 
 非線形の直流解が直接求まらない場合は、独立源を段階的に増やし、仮に追加した接地コンダクタンスを段階的に 0 に戻します。元の回路で収束した場合だけ結果を返します。[初期勾配が 0 の例](circuits/continuation.cir) では出力が 1 V になります。
 

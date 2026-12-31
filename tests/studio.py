@@ -51,6 +51,41 @@ def verify(page, url):
             page.select_option("#view", "time")
             assert not page.locator("#phase").is_visible()
             page.select_option("#view", "bode")
+    page.select_option("#example", "cascade")
+    done()
+    baseline = float(page.locator("#reading").text_content().split()[0])
+    assert 0.8 < baseline < 0.84
+    page.click("#openSheet")
+    assert page.locator("#deleteSheet").is_disabled()
+    assert page.locator("#type option[value=X]").is_disabled()
+    page.fill("#value", "2k")
+    page.click("#run")
+    done()
+    assert float(page.locator("#reading").text_content().split()[0]) < baseline
+    page.click("#code")
+    source = page.input_value("#deck")
+    assert source.count(".subckt lowpass ") == 1 and source.count(" lowpass\n") == 3
+    assert "R1 pin_in pin_out 2k" in source
+    page.click("#diagram")
+    page.click("#undo")
+    assert page.input_value("#value") == "1k"
+    page.click("#redo")
+    assert page.input_value("#value") == "2k"
+    with page.expect_download() as saved:
+        page.click("#save")
+    page.once("dialog", lambda d: d.accept("cell2"))
+    page.click("#createSheet")
+    page.select_option("#type", "X")
+    page.click("#add")
+    assert page.input_value("#polarity") == "lowpass"
+    page.select_option("#sheet", "1")
+    assert page.locator("#type option[value=X]").is_disabled()
+    page.set_input_files("#file", {"name": "stage.json", "mimeType": "application/json",
+                                  "buffer": saved.value.path().read_bytes()})
+    page.wait_for_function("document.querySelector('#sheet').options.length===2")
+    assert page.input_value("#value") == "2k"
+    page.select_option("#sheet", "0")
+    assert page.locator('[data-id="X2"]').is_visible()
     for width in [375, 320]:
         page.set_viewport_size({"width": width, "height": 940})
         assert page.evaluate("document.documentElement.scrollWidth") <= width

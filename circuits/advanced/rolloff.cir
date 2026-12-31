@@ -1,0 +1,9 @@
+* Forward base charge at high injection
+Vcc supply 0 5
+Vin in 0 DC 1.5 AC 1
+Rb in base 22k
+Rc supply out 1k
+Q1 out base 0 small
+.model small NPN (IS=1e-15 BF=100 BR=2 VAF=80 IKF=1m TF=2n TR=50n CJE=10p CJC=3p)
+.ac dec 5 1k 100meg
+.end

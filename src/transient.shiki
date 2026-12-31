@@ -151,10 +151,8 @@ fn estimate(parts: Array[k.Part], coarse: k.State, fine: k.State, tol: F64) -> F
     let e = parts[j]
     for link in e.links {
       if !ch.stored(link) { continue }
-      let a = link.sign * (coarse.v[link.a] - coarse.v[link.b])
-      let b = link.sign * (fine.v[link.a] - fine.v[link.b])
-      let (qa, ca) = ch.charge_at(link, a)
-      let (qb, cb) = ch.charge_at(link, b)
+      let (qa, ca) = k.stored_charge(e, link, coarse.v)
+      let (qb, cb) = k.stored_charge(e, link, fine.v)
       // Convert the 1 uV absolute floor to charge using differential C.
       let floor = 1e-18 + 1e-6 * ca.max(cb)
       ratio = ratio.max(error_ratio(qa, qb, floor, tol))

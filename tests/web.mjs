@@ -17,4 +17,8 @@ assert.ok(Math.abs(line[121][3]-0.25)<1e-8);
 const switches=run('advanced/switches');
 assert.ok(switches[90][4]>4.9 && switches[90][5]>4.9);
 assert.ok(Math.abs(run('advanced/leadlag')[0][1]+2000)<1e-7);
+const transport = run('advanced/transport');
+assert.equal(transport.length,34);
+assert.ok(Math.abs(transport[33][4]-1.14620611)<1e-6);
+assert.equal(run('advanced/rolloff').length,26);
 console.log('Shiki browser engine OK');

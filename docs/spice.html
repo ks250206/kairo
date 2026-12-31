@@ -28,6 +28,14 @@
 <p class="note">Shiki で計算した 401 点のデータを表示しています。スライダーを動かすと、選んだ時刻の値を読めます。<a href="rectifier.csv" download>比較用 CSV を保存</a></p>
 <article>
 <section id="run"><small>01　 /　 COMMAND LINE</small><h2>回路ファイルから CSV を作る</h2>
+<h3 id="native">Linux x86-64 で配布版を使う</h3>
+<p><a href="https://github.com/ks250206/kairo/actions/workflows/test.yml">GitHub Actions のテスト一覧</a>で成功したビルドを選び、Artifacts の kairo-linux-x86_64 をダウンロードして ZIP を展開します。中の圧縮ファイルを次の手順で確認・展開すれば、Shiki をインストールせず解析できます。</p>
+<pre><code>sha256sum -c kairo-0.7.0-linux-x86_64.tar.gz.sha256
+tar -xzf kairo-0.7.0-linux-x86_64.tar.gz
+cd kairo-0.7.0-linux-x86_64
+./kairo circuits/advanced/transport.cir</code></pre>
+<p>起動には POSIX シェルを使います。標準入力を指定したときだけ、作業ディレクトリに一時ファイルを作り、解析後に削除します。書き込み権限がない場合はファイル名を指定してください。</p>
+<h3>ソースから実行する</h3>
 <p><a href="https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3">Shiki 0.14.3</a> の CLI を PATH に置き、POSIX シェルで実行します。解析には Shiki の標準ライブラリを使います。</p>
 <pre><code>git clone https://github.com/ks250206/kairo
 cd kairo
