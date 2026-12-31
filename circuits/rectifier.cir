@@ -1,0 +1,9 @@
+* 50 Hz half-wave rectifier with a smoothing capacitor
+Vin in 0 SIN(0 5 50)
+Rs in anode 47
+D1 anode out silicon
+.model silicon D(IS=1e-14 N=1)
+C1 out 0 10u
+RL out 0 1k
+.tran 100u 40m
+.end

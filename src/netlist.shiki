@@ -1,0 +1,406 @@
+import solver as k
+import transient as tr
+
+pub struct Deck {
+  pub parts: Array[k.Part],
+  pub nodes: Array[String],
+  pub names: Array[String],
+  pub drives: Array[tr.Drive],
+  pub ac_parts: Array[k.Part],
+  pub imaginary: Array[F64],
+  pub command: Array[String],
+  pub line: Int,
+}
+
+fn location(line: Int) -> String { "line " + line.to_string() + ": " }
+
+/// SPICE engineering notation. M is milli, MEG is mega.
+pub fn spice_number(token: String) -> Result[F64, String] {
+  let s = token.to_lower()
+  let suffixes = ["meg", "t", "g", "k", "m", "u", "µ", "n", "p", "f"]
+  let scales = [1e6, 1e12, 1e9, 1e3, 1e-3, 1e-6, 1e-6, 1e-9, 1e-12, 1e-15]
+  let mut numeric = s
+  let mut scale = 1.0
+  for j in 0..<suffixes.len() {
+    if s.ends_with(suffixes[j]) {
+      numeric = s.slice(0, s.len() - suffixes[j].len()).unwrap_or("")
+      scale = scales[j]
+      break
+    }
+  }
+  let x = numeric.to_f64().ok_or("invalid SPICE number " + token)? * scale
+  if !x.is_finite() {
+    return Err("number out of range " + token)
+  }
+  Ok(x)
+}
+
+fn number(s: String, line: Int) -> Result[F64, String] {
+  match spice_number(s) {
+    Ok(x) => Ok(x),
+    Err(msg) => Err(location(line) + msg),
+  }
+}
+
+fn find(names: Array[String], name: String) -> Int {
+  for j in 0..<names.len() { if names[j] == name {
+    return j
+  }
+  }
+  -1
+}
+
+fn words(line: String) -> Array[String] {
+  line.replace("\t", " ").replace("(", " ").replace(")", " ").replace(",", " ").replace("=", " ").split(" ").iter().filter(fn(s: String) { !s.is_empty() }).collect()
+}
+
+struct Model { name: String, saturation: F64, ideality: F64 }
+
+fn model(w: Array[String], line: Int) -> Result[Model, String] {
+  if w.len() < 3 || w[2] != "d" || w.len() % 2 == 0 {
+    return Err(location(line) + "expected .model name D(IS=... N=...)")
+  }
+  let mut sat = 1e-14
+  let mut ideal = 1.0
+  let mut j = 3
+  let mut seen: Array[String] = []
+  while j < w.len() {
+    let x = number(w[j + 1], line)?
+    if x <= 0.0 || find(seen, w[j]) >= 0 {
+      return Err(location(line) + "invalid or repeated diode parameter")
+    }
+    if w[j] == "is" { sat = x }
+    else if w[j] == "n" { ideal = x }
+    else {
+      return Err(location(line) + "unsupported diode parameter " + w[j])
+    }
+    seen = seen.push(w[j])
+    j += 2
+  }
+  Ok(Model { name: w[1], saturation: sat, ideality: ideal })
+}
+
+struct Source {
+  bias: F64, real: F64, imag: F64, wave: Array[F64],
+}
+
+fn source(w: Array[String], line: Int) -> Result[Source, String] {
+  let mut dc = 0.0
+  let mut ac = 0.0
+  let mut phase = 0.0
+  let mut wave: Array[F64] = []
+  let mut has_dc = false
+  let mut has_ac = false
+  let mut j = 3
+  while j < w.len() {
+    let key = w[j]
+    if key == "ac" && !has_ac && j + 1 < w.len() {
+      ac = number(w[j + 1], line)?
+      has_ac = true
+      j += 2
+      if j < w.len() && w[j] != "dc" && w[j] != "sin" && w[j] != "pulse" {
+        phase = number(w[j], line)? * 0.017453292519943295
+        j += 1
+      }
+    } else if (key == "sin" || key == "pulse") && wave.len() == 0 {
+      let count = if key == "sin" { 3 } else { 7 }
+      if j + count >= w.len() {
+        return Err(location(line) + "incomplete " + key + " waveform")
+      }
+      for q in 1..=count { wave = wave.push(number(w[j + q], line)?) }
+      if !has_dc { dc = wave[0] }
+      j += count + 1
+    } else if !has_dc && (key == "dc" || j == 3) {
+      if key == "dc" { j += 1 }
+      if j >= w.len() {
+        return Err(location(line) + "missing DC value")
+      }
+      dc = number(w[j], line)?
+      has_dc = true
+      j += 1
+    } else {
+      return Err(location(line) + "unsupported or duplicate source field " + key)
+    }
+  }
+  Ok(Source { bias: dc, real: ac * phase.cos(), imag: ac * phase.sin(), wave: wave })
+}
+
+/// Parse one circuit. Use a leading '*' comment or .title for the title.
+pub fn parse_netlist(text: String) -> Result[Deck, String] {
+  let lines = text.replace("\r", "").split("\n")
+  let mut records: Array[String] = []
+  let mut numbers: Array[Int] = []
+  let mut ended = false
+  for j in 0..<lines.len() {
+    let line = lines[j].split(";")[0].split("$")[0].trim().to_lower()
+    if line.is_empty() || line.starts_with("*") { continue }
+    if ended {
+      return Err(location(j + 1) + "unexpected data after .end")
+    }
+    if line == ".end" { ended = true }
+    else if line.starts_with("+") {
+      let last = records.len() - 1
+      if last < 0 {
+        return Err(location(j + 1) + "orphan continuation")
+      }
+      records[last] = records[last] + " " + line.slice(1, line.len()).unwrap_or("")
+    } else {
+      records = records.push(line)
+      numbers = numbers.push(j + 1)
+    }
+  }
+  let mut models: Array[Model] = []
+  let mut command: Array[String] = []
+  let mut origin = 0
+  for j in 0..<records.len() {
+    let w = words(records[j])
+    let line = numbers[j]
+    if w.len() == 0 {
+      return Err(location(line) + "empty statement")
+    }
+    if w[0] == ".title" { continue }
+    let record = records[j]
+    if record.split("(").len() != record.split(")").len() || record.split(")").len() > 2 || record.split("(")[0].split(")").len() > 1 {
+      return Err(location(line) + "invalid parentheses")
+    }
+    if record.split("\"").len() > 1 {
+      return Err(location(line) + "quoted strings are not supported")
+    }
+    if w[0] == ".model" {
+      let m = model(w, line)?
+      for other in models { if other.name == m.name {
+        return Err(location(line) + "duplicate model " + m.name)
+      }
+      }
+      models = models.push(m)
+    } else if w[0].starts_with(".") && w[0] != ".title" {
+      if w[0] != ".op" && w[0] != ".tran" && w[0] != ".ac" && w[0] != ".dc" {
+        return Err(location(line) + "unsupported directive " + w[0])
+      }
+      if command.len() > 0 {
+        return Err(location(line) + "expected one analysis per deck")
+      }
+      command = w
+      origin = line
+    }
+  }
+  let mut nodes = ["0"]
+  let mut names: Array[String] = []
+  let mut parts: Array[k.Part] = []
+  let mut drives: Array[tr.Drive] = []
+  let mut signal: Array[k.Part] = []
+  let mut imaginary: Array[F64] = []
+  let mut grounded = false
+  for j in 0..<records.len() {
+    let w = words(records[j])
+    let line = numbers[j]
+    if w[0].starts_with(".") { continue }
+    let name = w[0]
+    let kind = name.slice(0, 1).unwrap_or("")
+    if w.len() < 4 {
+      return Err(location(line) + "expected name, two nodes and value (use * for a title)")
+    }
+    if find(names, name) >= 0 {
+      return Err(location(line) + "duplicate part " + name)
+    }
+    let mut pins: Array[Int] = []
+    for q in 1..=2 {
+      let node = if w[q] == "gnd" { "0" } else { w[q] }
+      if node == "0" { grounded = true }
+      if find(nodes, node) < 0 { nodes = nodes.push(node) }
+      pins = pins.push(find(nodes, node))
+    }
+    let a = pins[0]
+    let b = pins[1]
+    if a == b {
+      return Err(location(line) + "identical terminals on " + name)
+    }
+    let mut e = k.resistor(a, b, 1.0)
+    let mut re = 0.0
+    let mut im = 0.0
+    if kind == "v" || kind == "i" {
+      let src = source(w, line)?
+      e = if kind == "v" { k.voltage(a, b, src.bias) } else { k.current(a, b, src.bias) }
+      re = src.real
+      im = src.imag
+      if src.wave.len() > 0 {
+        match tr.drive(parts.len(), src.wave) {
+          Ok(d) => { drives = drives.push(d) },
+          Err(msg) => {
+            return Err(location(line) + msg)
+          },
+        }
+      }
+      signal = signal.push(k.with_source(e, re)?)
+    } else {
+      if w.len() != 4 {
+        return Err(location(line) + "unsupported parameters on " + name)
+      }
+      if kind == "d" {
+        let mut found = false
+        for m in models {
+          if m.name == w[3] {
+            e = k.diode(a, b, m.saturation, m.ideality)
+            found = true
+          }
+        }
+        if !found {
+          return Err(location(line) + "unknown diode model " + w[3])
+        }
+      } else {
+        if kind != "r" && kind != "l" && kind != "c" {
+          return Err(location(line) + "unsupported device " + name)
+        }
+        let value = number(w[3], line)?
+        if value <= 0.0 {
+          return Err(location(line) + "expected positive component value")
+        }
+        if kind == "r" { e = k.resistor(a, b, value) }
+        else if kind == "c" { e = k.capacitor(a, b, value) }
+        else { e = k.inductor(a, b, value) }
+      }
+      signal = signal.push(e)
+    }
+    imaginary = imaginary.push(im)
+    names = names.push(name)
+    parts = parts.push(e)
+  }
+  if !grounded {
+    return Err("missing ground node 0 or GND")
+  }
+  if command.len() == 0 { command = [".op"] }
+  Ok(Deck { parts: parts, nodes: nodes, names: names, drives: drives, ac_parts: signal, imaginary: imaginary, command: command, line: origin })
+}
+
+fn header(deck: Deck, axis: String, ac: Bool) -> String {
+  let mut cols: Array[String] = []
+  if !axis.is_empty() { cols = cols.push(axis) }
+  let mut labels: Array[String] = []
+  for j in 1..<deck.nodes.len() { labels = labels.push("V(" + deck.nodes[j] + ")") }
+  for name in deck.names { labels = labels.push("I(" + name + ")") }
+  for label in labels {
+    if ac {
+      for suffix in ["_re", "_im", "_mag", "_deg"] { cols = cols.push(label + suffix) }
+    } else { cols = cols.push(label) }
+  }
+  cols.join(",")
+}
+
+fn values(s: k.State) -> Array[F64] {
+  let mut row: Array[F64] = []
+  for j in 1..<s.v.len() { row = row.push(s.v[j]) }
+  for x in s.i { row = row.push(x) }
+  row
+}
+
+fn row(s: k.State) -> String {
+  let mut cols: Array[String] = []
+  for x in values(s) { cols = cols.push(x.to_string()) }
+  cols.join(",")
+}
+
+fn ac_row(hz: F64, ph: k.Phasor) -> String {
+  let mut cols = [hz.to_string()]
+  let re = values(ph.re)
+  let im = values(ph.im)
+  for j in 0..<re.len() {
+    let x = re[j]
+    let y = im[j]
+    let scale = x.abs().max(y.abs())
+    let mag = if scale == 0.0 { 0.0 } else { scale * ((x / scale) * (x / scale) + (y / scale) * (y / scale)).sqrt() }
+    let phase = if mag == 0.0 { 0.0 } else { y.atan2(x) * 57.29577951308232 }
+    cols = cols.push(x.to_string()).push(y.to_string()).push(mag.to_string()).push(phase.to_string())
+  }
+  cols.join(",")
+}
+
+fn ac_sweep(deck: Deck) -> Result[String, String] {
+  let w = deck.command
+  let at = location(deck.line)
+  if w.len() != 5 || (w[1] != "lin" && w[1] != "oct" && w[1] != "dec") {
+    return Err(at + "expected .ac LIN|DEC|OCT count start stop")
+  }
+  let count = w[2].to_int().ok_or(at + "expected integer AC count")?
+  let start = number(w[3], deck.line)?
+  let stop = number(w[4], deck.line)?
+  if count <= 0 || start <= 0.0 || stop < start || (w[1] == "lin" && count > 100000) {
+    return Err(at + "invalid AC range")
+  }
+  let base = if w[1] == "dec" { 10.0 } else { 2.0 }
+  let mut bias = k.zero(deck.parts)?
+  for e in deck.parts { if e.kind == "D" { bias = k.dc(deck.parts)?
+    break
+  }
+  }
+  let mut rows = [header(deck, "frequency_Hz", true)]
+  let mut j = 0
+  while j < 100000 {
+    let mut hz = start
+    if w[1] == "lin" {
+      if count > 1 { hz = start + (stop - start) * (j.to_f64() / (count - 1).to_f64()) }
+    } else {
+      hz = start * base.pow(j.to_f64() / count.to_f64())
+      if hz > stop * (1.0 + 1e-12) { break }
+    }
+    rows = rows.push(ac_row(hz, k.small_signal(deck.ac_parts, bias, deck.imaginary, hz)?))
+    j += 1
+    if hz >= stop * (1.0 - 1e-12) || (w[1] == "lin" && j >= count) { break }
+  }
+  if j == 100000 && w[1] != "lin" {
+    return Err(at + "AC sweep too large")
+  }
+  Ok(rows.join("\n"))
+}
+
+/// Run exactly one analysis and emit a CSV table with SI values.
+pub fn simulate(deck: Deck, rtol: F64) -> Result[String, String] {
+  let w = deck.command
+  let line = deck.line
+  let at = location(line)
+  if w[0] == ".op" && w.len() == 1 {
+    return Ok(header(deck, "", false) + "\n" + row(k.dc(deck.parts)?))
+  }
+  if w[0] == ".ac" {
+    return ac_sweep(deck)
+  }
+  if w[0] == ".dc" && w.len() == 5 {
+    let index = find(deck.names, w[1])
+    if index < 0 {
+      return Err(at + "unknown source " + w[1])
+    }
+    let e = deck.parts[index]
+    if e.kind != "V" && e.kind != "I" {
+      return Err(at + "DC sweep requires V or I")
+    }
+    let start = number(w[2], line)?
+    let stop = number(w[3], line)?
+    let delta = number(w[4], line)?
+    if delta == 0.0 || (stop - start) / delta < 0.0 {
+      return Err(at + "invalid DC increment")
+    }
+    let steps = (stop - start) / delta
+    if steps >= 100000.0 {
+      return Err(at + "DC sweep too large")
+    }
+    let mut rows = [header(deck, "sweep_" + w[1], false)]
+    let mut parts = deck.parts
+    let mut j = 0
+    while j.to_f64() <= steps + 1e-12 * steps.max(1.0) {
+      let value = start + j.to_f64() * delta
+      parts[index] = k.with_source(e, value)?
+      rows = rows.push(value.to_string() + "," + row(k.dc(parts)?))
+      j += 1
+    }
+    Ok(rows.join("\n"))
+  } else if w[0] == ".tran" && (w.len() == 3 || (w.len() == 4 && w[3] == "uic")) {
+    let interval = number(w[1], line)?
+    let stop = number(w[2], line)?
+    let init = if w.len() == 4 { k.zero(deck.parts)? } else { k.dc(deck.parts)? }
+    let trace = tr.transient(deck.parts, deck.drives, init, interval, stop, rtol)?
+    let mut rows = [header(deck, "time_s", false)]
+    for j in 0..<trace.times.len() { rows = rows.push(trace.times[j].to_string() + "," + row(trace.states[j])) }
+    Ok(rows.join("\n"))
+  } else {
+    Err(at + "expected .op, .dc source start stop increment, .ac or .tran interval stop [uic]")
+  }
+}

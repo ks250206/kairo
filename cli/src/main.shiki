@@ -1,0 +1,18 @@
+import kairo as k
+
+async fn main() -> Result[Unit, String] effects { Async, Console } {
+  let args = await Cli.args()?
+  let mut tol = 0.001
+  if args.len() == 2 && args[0] == "--rtol" {
+    tol = args[1].to_f64().ok_or("expected --rtol number")?
+    if !tol.is_finite() || tol <= 0.0 || tol >= 1.0 {
+      return Err("expected 0 < rtol < 1")
+    }
+  } else if args.len() != 0 {
+    return Err("expected --rtol number")
+  }
+  let text = await Cli.stdin()?
+  let deck = k.parse_netlist(text)?
+  println(k.simulate(deck, tol)?)
+  Ok(())
+}

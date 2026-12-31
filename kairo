@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+usage() {
+  echo 'Usage: kairo [--title] [--rtol 0.001] FILE.cir|-
+  --title       Treat the first physical line as a SPICE title
+  --rtol N      Relative tolerance for .tran (0 < N < 1)
+  -             Read the netlist from stdin
+Output: CSV on stdout. One .op, .dc, .ac or .tran analysis.'
+}
+root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+title=no
+tol=0.001
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --title) title=yes; shift ;;
+    --rtol) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; tol=$2; shift 2 ;;
+    --) shift; break ;;
+    -) break ;;
+    -*) usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ "$#" -eq 1 ] || { usage >&2; exit 2; }
+if [ "$1" != - ]; then exec < "$1"; fi
+if [ "$title" = yes ]; then
+  IFS= read -r first || exit 2
+  { printf '\n'; cat; } | shiki --frontend stage0 run "$root/cli" --stdin -- --rtol "$tol"
+else
+  exec shiki --frontend stage0 run "$root/cli" --stdin -- --rtol "$tol"
+fi

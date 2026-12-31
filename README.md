@@ -1,6 +1,6 @@
-# kairo（回路）
+# kairo（回路） v0.2.0
 
-Shiki で小規模な線形回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、独立電圧源・電流源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
+Shiki で小規模な電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、独立電圧源・電流源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
 
 [日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
 
@@ -22,6 +22,49 @@ shiki --frontend stage0 test
 | [divider](examples/divider/src/main.shiki) | 5 V を 1 kΩ と 2 kΩ で分圧 | 出力 3.333 V、電流 1.667 mA |
 | [charge](examples/charge/src/main.shiki) | 1 kΩ、1 µF の充電を 50 µs 刻みで計算 | 1 ms 後に 3.116 V |
 | [filter](examples/filter/src/main.shiki) | RC ローパスの周波数応答 | 約 159.15 Hz で振幅比 0.707、位相 −45° |
+
+## SPICE ネットリストと CLI
+
+Shiki 0.14.3 と POSIX シェルがあれば、リポジトリのルートから実行できます。ファイルの内容を標準入力に渡し、回路の解析と CSV 生成を Shiki で行います。
+
+```sh
+./kairo circuits/divider.cir
+./kairo circuits/diode.cir > sweep.csv
+./kairo circuits/filter.cir > filter.csv
+./kairo --rtol 1e-5 circuits/rectifier.cir > rectifier.csv
+cat circuits/rectifier.cir | ./kairo - > result.csv
+```
+
+### 平滑コンデンサ付き半波整流回路
+
+```spice
+* 50 Hz half-wave rectifier
+Vin in 0 SIN(0 5 50)
+Rs in anode 47
+D1 anode out silicon
+.model silicon D(IS=1e-14 N=1)
+C1 out 0 10u
+RL out 0 1k
+.tran 100u 40m
+.end
+```
+
+入力は振幅 5 V、周波数 50 Hz。節点名を小文字に正規化し、接地以外の節点電圧と全部品の電流を SI 単位で出力します。交流の列には実部、虚部、振幅、位相角（度）を出します。入力エラーは標準エラー出力に表示し、終了コードは非ゼロです。
+
+| 対応する SPICE 構文 | 意味 |
+| --- | --- |
+| `.op` | 直流動作点。解析指定を省略した場合の既定値 |
+| `.dc V1 -1 5 0.1` | 電圧源または電流源を一定刻みで掃引。降順では負の刻みを指定 |
+| `.ac DEC 10 10 10k` | DEC は 10 倍、OCT は 2 倍あたりの点数、LIN は総点数。AC 振幅の指定がない電源の交流成分は 0 |
+| `.tran 100u 40m [UIC]` | 出力間隔と終了時刻。初期状態は直流動作点、UIC 指定時は全てゼロ。内部刻みは自動調整 |
+| `V1 a b DC 2 AC 1 90` | 直流値と交流振幅・位相（度）。電流源 I も同じ構文。単独の直流値なら DC は省略可 |
+| `SIN(offset amplitude hz)` | 正弦波。DC を省略すると初期値は offset |
+| `PULSE(low high delay rise fall width period)` | 繰り返しパルス。立ち上がり・立ち下がりは正。DC を省略すると初期値は low |
+| `D1 a b model` | アノード a、カソード b。`.model model D(IS=1e-14 N=1)` の 2 パラメータに対応 |
+
+- 1 ファイルに解析は 1 つ。先頭行も回路として読みます。自由形式のタイトル行を読み飛ばす場合は `./kairo --title file.cir` を使ってください。コメント行 `*`、行末の `;` と `$`、継続行 `+`、`.title`、`.end` に対応します。
+- 部品・節点・モデル名の大文字小文字は区別しません。接地は 0 または GND。倍率は T、G、MEG、K、M、U、N、P、F。**M はミリ、MEG はメガ**です。単位文字列を付けずに 1k、10u のように記述します。
+- SPICE のサブセットです。BJT、MOSFET、従属源、サブ回路、外部ファイルの読み込み、パラメータ式、制御ブロック、.print、.plot は未対応です。
 
 ## 自分のプロジェクトで使う
 
@@ -52,6 +95,18 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 ## 計算方法と制約
 
-[ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組み、標準の `std.linalg.solve` で解きます。接地以外の節点数と部品数の和を N とすると、密行列のサイズは直流・過渡で N × N、交流で 2N × 2N です。大規模回路、非線形素子、適応時間刻みには対応していません。極端な部品値の組み合わせでは精度が落ちることがあります。
+[ソルバー](src/solver.shiki) はキルヒホッフの電流則と各部品の電圧・電流関係から連立一次方程式を組み、標準の `std.linalg.solve` で解きます。接地以外の節点数と部品数の和を N とすると、密行列のサイズは直流・過渡で N × N、交流で 2N × 2N です。ダイオードは 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。接合容量、降伏、直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
 
 解析関数は `Result` を返します。エラーが出たら接地、節点の欠番、理想電圧源の並列接続、直流でコンデンサにより孤立する節点を確認してください。[テスト](src/solver_test.shiki) には電力収支、直列 RLC 共振、充放電、特異な回路などの例があります。
+
+## 自動刻みと精度検証
+
+[過渡解析](src/transient.shiki) は 1 ステップと 2 半ステップの差から、コンデンサ電圧とコイル電流の局所誤差を推定します。相対許容値は既定で 0.001、絶対許容値は 1 µV と 1 nA です。許容値は最終結果の誤差上限を保証するものではありません。全出力をメモリに保持し、過渡解析は棄却を含む 20 万回の試行で停止します。
+
+[半波整流回路](circuits/rectifier.cir) を ngspice 44.2 と比較しました。0〜40 ms の 401 点で V(out) の最大絶対差は既定で 5.82 mV、相対許容値 1e-5 で 1.44 mV でした。[波形と比較条件](https://ks250206.github.io/kairo/spice.html)
+
+```sh
+sh tests/cli.sh
+# 次の比較だけ Python 3 と ngspice を使用
+python3 tests/compare_ngspice.py
+```

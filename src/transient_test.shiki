@@ -1,0 +1,24 @@
+import transient as tr
+import solver as k
+
+@test fn adaptive_rc() -> Result[Unit, String] {
+  let parts = [k.voltage(1, 0, 5.0), k.resistor(1, 2, 1000.0), k.capacitor(2, 0, 1e-6)]
+  let s = k.zero(parts)?
+  let loose = tr.transient(parts, [], s, 1e-3, 1.5e-3, 0.01)?
+  let tight = tr.transient(parts, [], s, 1e-3, 1.5e-3, 1e-4)?
+  let exact = 5.0 * (1.0 - (-1.0).exp())
+  assert tight.times.len() == 3 && tight.times[2] == 1.5e-3
+  assert tight.rejected > 0 && tight.accepted > loose.accepted
+  assert (tight.states[1].v[2] - exact).abs() < (loose.states[1].v[2] - exact).abs()
+  assert (tight.states[1].v[2] - exact).abs() < 0.01
+  Ok(())
+}
+
+@test fn pulse_corners() -> Result[Unit, String] {
+  let p = [k.voltage(1, 0, 0.0), k.resistor(1, 0, 1.0)]
+  let d = tr.drive(0, [0.0, 2.0, 0.5, 0.5, 0.5, 1.0, 3.0])?
+  let t = tr.transient(p, [d], k.dc(p)?, 0.25, 4.0, 0.001)?
+  assert t.states[3].v[1] == 1.0 && t.states[8].v[1] == 2.0
+  assert t.states[9].v[1] == 1.0 && t.states[16].v[1] == 2.0
+  Ok(())
+}

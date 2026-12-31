@@ -1,0 +1,151 @@
+import solver as k
+
+pub struct Drive {
+  index: Int,
+  wave: Array[F64],
+}
+
+/// SIN(offset amplitude frequency) or PULSE(low high delay rise fall width period).
+pub fn drive(index: Int, wave: Array[F64]) -> Result[Drive, String] {
+  for x in wave { if !x.is_finite() {
+    return Err("non-finite waveform")
+  }
+  }
+  if wave.len() == 3 {
+    if wave[2] <= 0.0 {
+      return Err("frequency must be positive")
+    }
+  } else if wave.len() == 7 {
+    if wave[2] < 0.0 || wave[3] <= 0.0 || wave[4] <= 0.0 || wave[5] < 0.0 || wave[6] < wave[3] + wave[4] + wave[5] {
+      return Err("invalid pulse timing (positive rise/fall required)")
+    }
+  } else {
+    return Err("expected 3 SIN or 7 PULSE parameters")
+  }
+  Ok(Drive { index: index, wave: wave })
+}
+
+// Value and time to next corner. Bound sine steps even if sample times alias.
+fn sample(w: Array[F64], t: F64) -> (F64, F64) {
+  if w.len() == 3 {
+    return (w[0] + w[1] * (6.283185307179586 * w[2] * t).sin(), 0.05 / w[2])
+  }
+  let eps = 1e-14 * t
+  if t + eps < w[2] {
+    return (w[0], w[2] - t)
+  }
+  let elapsed = (t - w[2]).max(0.0)
+  let u = (elapsed - ((elapsed + eps) / w[6]).floor() * w[6]).max(0.0)
+  let fall = w[3] + w[5]
+  if u + eps < w[3] {
+    return (w[0] + (w[1] - w[0]) * u / w[3], w[3] - u)
+  }
+  if u + eps < fall {
+    return (w[1], fall - u)
+  }
+  if u + eps < fall + w[4] {
+    return (w[1] + (w[0] - w[1]) * (u - fall) / w[4], fall + w[4] - u)
+  }
+  (w[0], w[6] - u)
+}
+
+fn excite(parts: Array[k.Part], drives: Array[Drive], time: F64) -> Result[Array[k.Part], String] {
+  let mut circuit = parts
+  for d in drives {
+    let (value, _) = sample(d.wave, time)
+    circuit[d.index] = k.with_source(parts[d.index], value)?
+  }
+  Ok(circuit)
+}
+
+pub struct Trace {
+  pub times: Array[F64],
+  pub states: Array[k.State],
+  pub accepted: Int,
+  pub rejected: Int,
+}
+
+fn error_ratio(a: F64, b: F64, absolute: F64, relative: F64) -> F64 {
+  (a - b).abs() / (absolute + relative * a.abs().max(b.abs()))
+}
+
+// Compare a full backward Euler step with two half steps. Only energy storage
+// variables carry history, so algebraic currents do not drive step rejection.
+fn estimate(parts: Array[k.Part], coarse: k.State, fine: k.State, tol: F64) -> F64 {
+  let mut ratio = 0.0
+  for j in 0..<parts.len() {
+    let e = parts[j]
+    if e.kind == "C" {
+      let a = coarse.v[e.a] - coarse.v[e.b]
+      let b = fine.v[e.a] - fine.v[e.b]
+      ratio = ratio.max(error_ratio(a, b, 1e-6, tol))
+    } else if e.kind == "L" {
+      ratio = ratio.max(error_ratio(coarse.i[j], fine.i[j], 1e-9, tol))
+    }
+  }
+  ratio
+}
+
+/// Adaptive integration with uniform output samples, including t=0 and stop.
+pub fn transient(parts: Array[k.Part], drives: Array[Drive], initial: k.State, interval: F64, stop: F64, rtol: F64) -> Result[Trace, String] {
+  if !interval.is_finite() || !stop.is_finite() || interval <= 0.0 || stop <= 0.0 || !rtol.is_finite() || rtol <= 0.0 || rtol >= 1.0 {
+    return Err("invalid transient interval, stop or tolerance")
+  }
+  let mut used = Array.filled(parts.len(), false)
+  for d in drives {
+    if d.index < 0 || d.index >= parts.len() || used[d.index] {
+      return Err("invalid or duplicate drive index")
+    }
+    used[d.index] = true
+  }
+  let mut times = [0.0]
+  let mut states = [initial]
+  let mut state = initial
+  let mut t = 0.0
+  let mut h = interval.min(stop)
+  let mut accepted = 0
+  let mut rejected = 0
+  while t < stop {
+    let next = times.len().to_f64() * interval
+    let target = if next >= stop * (1.0 - 1e-13) { stop } else { next }
+    while t < target {
+      if accepted + rejected >= 200000 {
+        return Err("transient step limit exceeded")
+      }
+      h = h.min(target - t)
+      for d in drives {
+        let (_, until) = sample(d.wave, t)
+        if until <= 0.0 {
+          return Err("waveform time resolution exceeded")
+        }
+        h = h.min(until)
+      }
+      if t + h <= t || h <= 0.0 {
+        return Err("time step underflow")
+      }
+      let end = if h >= target - t || t + h >= target * (1.0 - 1e-14) { target } else { t + h }
+      h = end - t
+      let mid = excite(parts, drives, t + 0.5 * h)?
+      let last = excite(parts, drives, end)?
+      let coarse = k.step(last, state, h)?
+      let half = k.step(mid, state, h * 0.5)?
+      let fine = k.step(last, half, h * 0.5)?
+      let ratio = estimate(parts, coarse, fine, rtol)
+      let factor = (0.9 / ratio.max(1e-12).sqrt()).min(2.0).max(0.1)
+      if ratio <= 1.0 {
+        state = fine
+        t = end
+        accepted += 1
+      } else {
+        rejected += 1
+        if h < 1e-15 * interval.min(stop) {
+          return Err("transient tolerance cannot be met")
+        }
+      }
+      h = h * factor
+    }
+    times = times.push(t)
+    states = states.push(state)
+  }
+  Ok(Trace { times: times, states: states, accepted: accepted, rejected: rejected })
+}
