@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kairo（回路）｜SPICE と CLI で半波整流回路を解析する</title>
+<meta name="description" content="純 Shiki の電子回路シミュレーションライブラリ kairo。SPICE 形式で半波整流回路を読み込み、ngspice と波形を比較します。">
+<link rel="stylesheet" href="style.css">
+<script defer src="scope.js"></script>
+</head>
+<body>
+<header><nav>
+<a class="logo" href="./"><svg width="36" height="32" viewBox="0 0 36 32" aria-hidden="true"><path d="M0 17H7L12 5L19 27L25 11L29 17H36" stroke="currentColor" stroke-width="3" fill="none"/></svg>kairo</a>
+<a href="#run">導入</a><a href="#syntax">対応構文</a><a href="./#api">API</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
+</nav></header>
+<main id="top">
+<div class="intro"><small>SPICE　 /　 KAIRO v0.2.0</small>
+<h1>半波整流回路を解析する</h1>
+<p>50 Hz の交流をダイオードで整流し、10 µF のコンデンサで平滑化します。<br>入力が負の間も、コンデンサが負荷に電流を供給するので、出力電圧はゆっくり下がります。</p></div>
+<section class="scope" aria-label="整流回路の計算結果">
+<div class="heading"><h2>過渡応答</h2><div><button id="wave" aria-pressed="true">電圧波形</button> <button id="diff" aria-pressed="false">ngspice との差</button></div></div>
+<div id="keys"></div>
+<svg id="chart" viewBox="0 0 760 270" role="img" aria-label="0〜40 ms の入力と出力の波形"></svg>
+<label for="time">測定時刻 <output id="reading"></output></label>
+<input id="time" type="range" min="0" max="400" value="50" disabled>
+<div class="metrics" id="measurements" aria-live="polite"></div>
+</section>
+<p class="note">Shiki で計算した 401 点のデータを表示しています。スライダーを動かすと、選んだ時刻の値を読めます。<a href="rectifier.csv" download>比較用 CSV を保存</a></p>
+<article>
+<section id="run"><small>01　 /　 COMMAND LINE</small><h2>回路ファイルから CSV を作る</h2>
+<p><a href="https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3">Shiki 0.14.3</a> の CLI を PATH に置き、POSIX シェルで実行します。解析には Shiki の標準ライブラリを使います。</p>
+<pre><code>git clone https://github.com/ks250206/kairo
+cd kairo
+./kairo circuits/rectifier.cir &gt; result.csv
+./kairo --rtol 1e-5 circuits/rectifier.cir &gt; tight.csv</code></pre>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/rectifier.cir">rectifier.cir</a> の内容です。Rs は電源とダイオードの間に入れた 47 Ω の抵抗です。出力側では C1 と RL を並列に接続します。</p>
+<pre><code id="circuit">
+* 50 Hz half-wave rectifier with a smoothing capacitor
+Vin in 0 SIN(0 5 50)
+Rs in anode 47
+D1 anode out silicon
+.model silicon D(IS=1e-14 N=1)
+C1 out 0 10u
+RL out 0 1k
+.tran 100u 40m
+.end
+</code></pre>
+<p><code>.tran 100u 40m</code> は、40 ms まで 100 µs ごとに結果を出力する指定です。CSV の <code>V(out)</code> が負荷の電圧、<code>I(d1)</code> がダイオード電流です。電流は第 1 端子から第 2 端子へ流れる向きが正です。</p>
+<h3>標準入力とタイトル行</h3>
+<pre><code>cat circuits/rectifier.cir | ./kairo - &gt; result.csv
+./kairo --title existing.cir &gt; imported.csv</code></pre>
+<p>通常は 1 行目も解析します。既存の SPICE ファイルの先頭が自由形式のタイトルなら <code>--title</code> で 1 行読み飛ばします。入力に誤りがあると、診断が標準エラー出力に表示され、終了コードが非ゼロになります。</p>
+</section>
+<section id="syntax"><small>02　 /　 NETLIST</small><h2>対応する SPICE 構文</h2>
+<p>1 ファイルに解析指定は 1 つです。名前の大文字・小文字は区別せず、出力では小文字にそろえます。接地は 0 または GND。節点には名前も番号も使えます。</p>
+<dl>
+<dt>.op</dt><dd>直流動作点。解析を省略したときの既定値です。<a href="https://github.com/ks250206/kairo/blob/main/circuits/divider.cir">分圧回路</a></dd>
+<dt>.dc V1 -1 5 0.1</dt><dd>独立電源を −1 から 5 まで 0.1 刻みで掃引します。降順なら負の刻みを使います。<a href="https://github.com/ks250206/kairo/blob/main/circuits/diode.cir">ダイオードの負荷線</a></dd>
+<dt>.ac DEC 10 10 10k</dt><dd>10〜10000 Hz を 10 倍ごとに 10 分割します。OCT は 2 倍あたりの分割数、LIN は総点数です。実部、虚部、振幅、位相角（度）を出力します。<a href="https://github.com/ks250206/kairo/blob/main/circuits/filter.cir">RC フィルタ</a></dd>
+<dt>.tran interval stop [UIC]</dt><dd>初期状態は直流動作点です。UIC を付けると時刻 0 では全電圧・電流を 0 とし、次の時刻から電源を印加します。</dd>
+<dt>R1 in out 1k / C1 out 0 10u / L1 in out 1m</dt><dd>抵抗、静電容量、インダクタンス。値は Ω、F、H 単位で正の数を指定します。</dd>
+<dt>V1 in 0 DC 2 AC 1 90</dt><dd>直流 2 V、交流振幅 1 V、位相 90°。独立電流源 I も同じ構文です。直流値だけなら DC は省略できます。AC 指定がない電源の交流成分は 0 です。</dd>
+<dt>SIN(offset amplitude frequency)</dt><dd>正弦波。DC 省略時の動作点にはオフセットを使います。</dd>
+<dt>PULSE(low high delay rise fall width period)</dt><dd>周期パルス。立ち上がりと立ち下がりには正の時間を指定します。例は <code>V1 in 0 PULSE(0 5 1m 1u 1u 2m 5m)</code> です。</dd>
+<dt>D1 anode cathode model</dt><dd>ダイオード。<code>.model model D(IS=1e-14 N=1)</code> で飽和電流と理想係数を指定します。27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。</dd>
+</dl>
+<h3>読み込みの注意点</h3>
+<p>倍率は T、G、MEG、K、M、U、N、P、F に対応します。M はミリ、MEG はメガです。単位の文字は付けずに 10k、1u と書きます。行頭の *、行末の ; と $ はコメントです。継続行 +、.title、.end も使えます。</p>
+<p>SPICE の一部を実装しています。ダイオードの直列抵抗・接合容量・降伏、トランジスタ、従属源、サブ回路、.include、パラメータ式、.control、.print は未対応です。</p>
+</section>
+<section id="accuracy"><small>03　 /　 VALIDATION</small><h2>ngspice と比較する</h2>
+<p>後退オイラー法で 1 回進めた結果と、半分の刻みで 2 回進めた結果を比較します。コンデンサ電圧またはコイル電流の差が許容範囲を超えると、刻みを縮めて再計算します。相対許容値は <code>--rtol</code>、絶対許容値は 1 µV と 1 nA です。これは各ステップでの判定で、波形全体の誤差上限を保証するものではありません。</p>
+<table><thead><tr><th>相対許容値</th><th>最大絶対差</th><th>二乗平均平方根</th></tr></thead>
+<tbody><tr><td>1e-3（既定）</td><td>5.82 mV</td><td>2.87 mV</td></tr><tr><td>1e-5</td><td>1.44 mV</td><td>0.994 mV</td></tr></tbody></table>
+<p>この回路の出力電圧を ngspice 44.2 と比較しました。参照波形の最大時間刻みは 1 µs です。0〜40 ms の間で、kairo の出力時刻 401 点に参照波形を線形補間して差を求めています。</p>
+<pre><code># 比較には Python 3 と ngspice が必要です
+python3 tests/compare_ngspice.py comparison.csv</code></pre>
+<h3>Shiki からネットリストを解析する</h3>
+<p><a href="./#start">依存関係の設定</a>を済ませたら、回路の文字列を直接渡せます。</p>
+<pre><code>import kairo as k
+
+fn main() -&gt; Result[Unit, String] effects { Console } {
+  let deck = k.parse_netlist("V1 in 0 5\nR1 in 0 1k\n.op")?
+  println(k.simulate(deck, 0.001)?)
+  Ok(())
+}</code></pre>
+</section></article></main>
+<footer><a href="./">← kairo ガイド</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a></footer>
+</body></html>
