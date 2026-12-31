@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kairo（回路）｜Shiki 電子回路シミュレーションガイド</title>
+<meta name="description" content="純 Shiki の電子回路シミュレーションライブラリ kairo。RC 回路で時定数と時間刻みの影響を試し、直流・交流・過渡解析を始めましょう。">
+<link rel="stylesheet" href="style.css">
+<script defer src="demo.js"></script>
+</head>
+<body>
+<header><nav>
+<a class="logo" href="#top"><svg width="36" height="32" viewBox="0 0 36 32" aria-hidden="true"><path d="M0 17H7L12 5L19 27L25 11L29 17H36" stroke="currentColor" stroke-width="3" fill="none"/></svg>kairo</a>
+<a href="#start">導入</a><a href="#examples">解析例</a><a href="#api">API</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
+</nav></header>
+<main id="top">
+<div class="intro"><small>SHIKI LIBRARY　 /　 v0.1.0</small>
+<h1>Shiki で電子回路を解く</h1>
+<p>kairo は、線形回路の電圧と電流を求める Shiki ライブラリです。<br>まずは抵抗とコンデンサの値を変えて、充電の速さを比べてみましょう。</p></div>
+<section class="lab" aria-label="RC 充電シミュレーター">
+<div class="controls">
+<div class="heading"><h2>RC 直列回路</h2><button id="reset">初期値に戻す</button></div>
+<svg class="diagram" viewBox="0 0 300 144" role="img" aria-label="節点1の5V電源から抵抗を通り節点2でコンデンサにつながる。電源とコンデンサの下端を接地。">
+<g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+<path d="M46 49V22H108L114 13L125 31L136 13L147 31L158 13L169 31L175 22H220V62M202 62H238M202 72H238M220 72V114H46V91M134 114V125M120 125H148M125 131H143M130 137H138"/>
+<circle cx="46" cy="70" r="21"/><path d="M40 61H52M46 55V67M40 79H52"/>
+</g>
+<circle cx="46" cy="22" r="4"/><circle cx="134" cy="114" r="4"/><circle cx="220" cy="22" r="5" fill="#007968"/>
+<text x="24" y="18">1</text><text x="149" y="110">0</text><text x="130" y="50">R</text><text x="248" y="72">C</text><text x="0" y="75">5V</text><text x="232" y="26" fill="#007968">2 OUT</text>
+</svg>
+<label for="r">抵抗 R <output id="rv"></output></label><input id="r" type="range" min="1" max="100" value="10">
+<label for="c">静電容量 C <output id="cv"></output></label><input id="c" type="range" min="1" max="100" value="10">
+<label for="n">時定数あたりのステップ数 <output id="nv"></output></label><input id="n" type="range" min="1" max="50" value="20">
+</div>
+<div class="trace">
+<div class="heading"><h2>節点 2 の電圧</h2><div class="legend"><span>後退オイラー</span><span>理論値</span><span id="reference" hidden>初期値 (τ = 1 ms)</span></div></div>
+<svg id="plot" viewBox="0 0 560 242" role="img" aria-label="時間とともに5ボルトに近づく充電曲線"></svg>
+<div class="metrics" aria-live="polite"><div>時定数 τ<strong id="tau"></strong></div><div>時間刻み Δt<strong id="dt"></strong></div><div>τ 後の計算値<strong id="v"></strong></div></div>
+</div>
+</section>
+<p class="note">デモは JavaScript で RC 回路の漸化式を計算します。横軸は 5τ まで自動調整され、τ を変えると初期設定の理論曲線も灰色で表示します。オレンジの破線は理論式 V(t) = 5(1 − e<sup>−t/RC</sup>)。時定数 τ = RC での理論値は約 3.161 V です。ステップ数を増やすと計算値が理論値に近づきます。</p>
+
+<article>
+<section id="start">
+<small>01　 /　 SETUP</small><h2>最初の計算</h2>
+<p><a href="https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3">Shiki 0.14.3 の CLI</a> を PATH に置きます。Linux では展開した shiki に実行権限があることを確認してください。以下のコマンドでテストと分圧回路の例を実行できます。</p>
+<pre><code>git clone https://github.com/ks250206/kairo
+cd kairo
+shiki --frontend stage0 test
+(cd examples/divider &amp;&amp; shiki --frontend stage0 run)</code></pre>
+<p>自分の Shiki プロジェクトで使う場合は、プロジェクトと同じ親ディレクトリに kairo を置き、<code>shiki.toml</code> の依存関係に追加します。</p>
+<pre><code>[dependencies]
+kairo = { path = "../kairo" }</code></pre>
+<h3>5 V を 2 本の抵抗で分圧する</h3>
+<p>下のコードをプロジェクトの <code>src/main.shiki</code> に保存し、<code>shiki --frontend stage0 run</code> を実行します。節点 0 は接地、1 は電源の正極、2 は抵抗の接続点です。</p>
+<pre><code id="divider">import kairo as k
+
+fn main() -&gt; Result[Unit, String] effects { Console } {
+  let parts = [k.voltage(1, 0, 5.0), k.resistor(1, 2, 1000.0), k.resistor(2, 0, 2000.0)]
+  let s = k.dc(parts)?
+  println(s.v[2])
+  println(s.i[1])
+  Ok(())
+}</code></pre>
+<p>出力は電圧 5 × 2000 / (1000 + 2000) ≈ 3.333 V と、抵抗の電流 0.001667 A です。電源の電流 <code>s.i[0]</code> は負になります。電源が電力を供給するとき、電流は電源の内部を負極から正極に向かって流れるためです。</p>
+</section>
+<section id="examples">
+<small>02　 /　 ANALYSIS</small><h2>RC 回路を時間と周波数で見る</h2>
+<h3>充電波形を CSV に出力する</h3>
+<p>分圧回路の下側の抵抗をコンデンサに置き換えます。<code>zero</code> で充電前の状態を作り、<code>step</code> の戻り値を次の計算に渡します。下のコードには<a href="#top">デモ</a>で選んだ値が反映されます。</p>
+<pre><code id="charge">import kairo as k
+
+fn main() -&gt; Result[Unit, String] effects { Console } {
+  let parts = [k.voltage(1, 0, 5.0), k.resistor(1, 2, 1000.0), k.capacitor(2, 0, 1e-6)]
+  let mut s = k.zero(parts)?
+  let dt = 0.00005
+  println(&quot;time_s,vout_V&quot;)
+  println(&quot;0,0&quot;)
+  for j in 1..=100 {
+    s = k.step(parts, s, dt)?
+    println((j.to_f64() * dt).to_string() + &quot;,&quot; + s.v[2].to_string())
+  }
+  Ok(())
+}</code></pre>
+<p>初期設定の <a href="https://github.com/ks250206/kairo/blob/main/examples/charge/src/main.shiki">charge</a> では Δt = 50 µs、1 ms 後の電圧は 3.116 V です。放電を試すには、充電後に同じ部品順で電源を 0 V にした配列を作り、充電最後の状態から計算を続けます。</p>
+<h3>ローパスフィルタの遮断周波数を調べる</h3>
+<p>電源振幅を 1 V にすると、出力電圧の大きさがそのまま振幅比になります。R = 1 kΩ、C = 1 µF の遮断周波数は 1 / (2πRC) ≈ 159.15 Hz です。</p>
+<pre><code id="filter">import kairo as k
+
+fn main() -&gt; Result[Unit, String] effects { Console } {
+  let parts = [k.voltage(1, 0, 1.0), k.resistor(1, 2, 1000.0), k.capacitor(2, 0, 1e-6)]
+  println(&quot;frequency_Hz,real_V,imag_V,gain&quot;)
+  for hz in [10.0, 100.0, 159.15494309189535, 1000.0, 10000.0] {
+    let a = k.ac(parts, hz)?
+    let x = a.re.v[2]
+    let y = a.im.v[2]
+    println(hz.to_string() + &quot;,&quot; + x.to_string() + &quot;,&quot; + y.to_string() + &quot;,&quot; + (x * x + y * y).sqrt().to_string())
+  }
+  Ok(())
+}</code></pre>
+<p>遮断周波数での出力は 0.5 − 0.5j V。振幅比は約 0.707、位相は −45° です。1 kHz では振幅比が約 0.157 まで下がります。</p>
+<pre><code># kairo ディレクトリから実行
+(cd examples/charge &amp;&amp; shiki --frontend stage0 run &gt; charge.csv)
+(cd examples/filter &amp;&amp; shiki --frontend stage0 run &gt; filter.csv)</code></pre>
+</section>
+<section id="api">
+<small>03　 /　 REFERENCE</small><h2>API 一覧</h2>
+<p>部品の端子 <code>a, b</code> は異なる非負の Int で指定し、節点は 0 から欠番なく振ります。部品値は有限な F64 です。電圧の向きは V(a) − V(b)、電流の正方向は a → b です。</p>
+<table><thead><tr><th>部品 → Part</th><th>値と単位</th></tr></thead><tbody>
+<tr><td>resistor(a, b, ohm)</td><td>抵抗 Ω、正の値</td></tr>
+<tr><td>capacitor(a, b, farad)</td><td>静電容量 F、正の値</td></tr>
+<tr><td>inductor(a, b, henry)</td><td>インダクタンス H、正の値</td></tr>
+<tr><td>voltage(a, b, volts)</td><td>独立電圧源 V</td></tr>
+<tr><td>current(a, b, amps)</td><td>独立電流源 A</td></tr>
+</tbody></table>
+<p>以下の関数は部品配列 <code>parts: Array[Part]</code> を受け取り、<code>Result</code> を返します。成功時の <code>State</code> は節点番号順の電圧 <code>v</code> と部品順の電流 <code>i</code> を持ちます。配列はどちらも 0 始まりです。</p>
+<dl>
+<dt>dc(parts) → State</dt><dd>直流動作点。コンデンサは開放、コイルは短絡です。</dd>
+<dt>zero(parts) → State</dt><dd>全電圧・全電流がゼロの初期状態を作ります。接続の可解性は解析時に判定します。</dd>
+<dt>step(parts, previous, seconds) → State</dt><dd>後退オイラー法で正の時間幅（秒）だけ進めます。前の State からコンデンサの端子間電圧とコイル電流を引き継ぎます。配線と部品順を固定し、電源はステップ終端の値を指定します。</dd>
+<dt>ac(parts, hz) → Phasor</dt><dd>正の周波数（Hz）で正弦波定常応答を計算します。電源値は実数、時間依存は exp(+jωt) です。実部 re と虚部 im はそれぞれ State です。</dd>
+</dl>
+<h3>解が求まらないとき</h3>
+<p>まず接地への経路を確認してください。直流では、コンデンサだけを通じて接地された節点の電位は定まりません。理想電圧源を並列につないだ場合や、コイルの短絡で閉路ができる場合も解が一意にならないことがあります。</p>
+<p>kairo は節点ごとの電流則と部品ごとの方程式を密行列で解きます。小規模な線形回路向けです。非線形素子や適応時間刻みには対応していません。極端に異なる部品値を組み合わせると数値誤差が大きくなることがあります。</p>
+</section>
+</article>
+</main>
+<footer><a href="https://github.com/ks250206/kairo">kairo · MIT</a><a href="https://github.com/ks250206/awesome-shiki">Awesome Shiki ↗</a></footer>
+</body></html>
