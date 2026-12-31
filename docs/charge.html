@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kairo（回路）｜ボディダイオード・寄生容量・電荷蓄積</title>
+<meta name="description" content="純 Shiki の電子回路シミュレーションライブラリ kairo。BJT のターンオフ遅延と MOSFET のボディダイオード、寄生容量を解析します。">
+<link rel="stylesheet" href="style.css">
+<script defer src="charge.js"></script>
+</head>
+<body>
+<header><nav>
+<a class="logo" href="./"><svg width="36" height="32" viewBox="0 0 36 32" aria-hidden="true"><path d="M0 17H7L12 5L19 27L25 11L29 17H36" stroke="currentColor" stroke-width="3" fill="none"/></svg>kairo</a>
+<a href="#bjt">BJT</a><a href="#mos">MOSFET</a><a href="#api">API</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
+</nav></header>
+<main id="top">
+
+
+<div class="intro"><small>SWITCHING　 /　 KAIRO v0.4.0</small>
+<h1>トランジスタがオフになるまで</h1>
+<p>飽和した NPN トランジスタは、ベース駆動を切っても、蓄積した電荷が抜けるまで電流を流し続けます。<br>下の例では、拡散電荷を考慮すると、出力が 2.5 V に戻る時刻が約 115 ns 遅れます。</p></div>
+<section class="scope" aria-label="NPN スイッチの出力電圧">
+<div class="heading"><h2>コレクタ電圧</h2><div><button id="wave" aria-pressed="true">電荷の有無</button> <button id="diff" aria-pressed="false">ngspice との差</button></div></div>
+<div id="keys"></div>
+<svg id="chart" viewBox="0 0 760 288" role="img" aria-label="コレクタ電圧の時間変化"></svg>
+<label for="time">測定時刻 <output id="reading"></output></label>
+<input id="time" type="range" min="0" max="200" step="1" value="120" disabled>
+<div class="metrics" id="measurements" aria-live="polite"></div>
+</section>
+<p class="note">入力は 100 ns から 5 ns かけて 5 V から 0 V に下がります。どちらの計算にも接合容量が入っています。<a href="storage.csv" download>比較データを CSV で保存</a></p>
+<article><section id="bjt"><small>01　 /　 BJT</small><h2>蓄積電荷による遅れを測る</h2>
+<p><a href="./#start">Shiki と kairo の準備</a>が済んだら、リポジトリのルートで次のコマンドを実行します。</p>
+<pre><code>./kairo circuits/storage.cir &gt; storage.csv
+./kairo --rtol 1e-5 circuits/storage.cir &gt; tight.csv</code></pre>
+<pre><code>* Remove base drive from a saturated transistor
+Vcc supply 0 5
+Vin in 0 PULSE(5 0 100n 5n 5n 2u 4u)
+Rb in base 10k
+Rc supply out 1k
+Q1 out base 0 sw
+.model sw NPN (IS=1e-15 BF=100 BR=1 TF=2n TR=50n CJE=10p CJC=3p)
+.tran 2n 400n
+.end</code></pre>
+<p>TF と TR は順方向と逆方向の走行時間です。この例ではベース・エミッタ接合とベース・コレクタ接合がともに順方向にバイアスされます。両接合でそれぞれのダイオード電流に走行時間を掛けた拡散電荷を計算します。<code>TF=0 TR=0</code> に変更すると、拡散電荷だけを無効にして比較できます。</p>
+<h3>出力が 2.5 V に達する時刻</h3>
+<table><thead><tr><th>条件</th><th>解析開始からの時刻</th></tr></thead><tbody>
+<tr><td>TF = TR = 0</td><td>165.68 ns</td></tr>
+<tr><td>TF = 2 ns、TR = 50 ns</td><td>280.52 ns</td></tr>
+<tr><td>同じモデル、rtol = 1e-5</td><td>280.08 ns</td></tr>
+<tr><td>ngspice 44.2</td><td>279.96 ns</td></tr>
+</tbody></table>
+<p>時刻は 2 ns 間隔の出力を線形補間して求めました。入力が下がり始めた時刻からの遅れは、表の値から 100 ns を引いた時間です。比較用の ngspice 波形は最大刻み 50 ps で計算し、同じ 201 点に補間しました。rtol = 1e-5 での最大電圧差は約 3.32 mV です。</p>
+<p>空乏層容量は CJE と CJC（F）、接合電位は VJE と VJC（既定 0.75 V）、傾斜係数は MJE と MJC（既定 0.33）で設定します。<a href="https://github.com/ks250206/kairo/blob/main/circuits/bandwidth.cir">交流増幅器の例</a>では外付け容量を使わずに周波数応答を計算できます。</p>
+</section>
+<section id="mos"><small>02　 /　 MOSFET</small><h2>ゲートがオフでも流れる電流</h2>
+<p>NMOS のバルクをソースに接続し、ドレイン側から負の電圧を加えます。バルクからドレインへボディダイオードを通って電流が流れます。PMOS では向きが逆です。</p>
+<pre><code>* Reverse conduction via the NMOS body junction with VGS = 0
+Vs in 0 0
+R1 in out 100
+M1 out 0 0 0 sw W=10u L=1u
+.model sw NMOS (VTO=1.2 KP=100u IS=1e-12)
+.dc Vs -2 2 0.1
+.end</code></pre>
+<p><code>./kairo circuits/body.cir</code> で掃引します。電源が −2 V のとき、ドレイン電圧は約 −0.604 V、<code>I(m1)</code> は約 −13.96 mA です。CSV の電流はドレインへの流入を正に取ります。バルクとソースが別の節点なら、両者の間の接合も計算します。</p>
+<h3>寄生容量を指定する</h3>
+<pre><code>* AC feedthrough and output roll-off with gate overlap and junction charge
+Vdd vdd 0 5
+Vin in 0 DC 1.8 AC 1
+Rg in g 10k
+Rd vdd out 2k
+M1 out g 0 0 nch W=100u L=10u
+.model nch NMOS (LEVEL=1 VTO=0.8 KP=100u LAMBDA=0.02
++ CGSO=20n CGDO=5n CGBO=10n CBD=2p PB=0.8 MJ=0.5)
+.ac DEC 5 1k 100meg
+.end</code></pre>
+<p><code>./kairo circuits/parasitics.cir</code> で 1 kHz から 100 MHz までの応答を求めます。入力振幅は 1 V です。ゲート抵抗と寄生容量により、出力振幅は約 2.11 V から約 0.0645 V に下がります。</p>
+<table><thead><tr><th>パラメータ</th><th>計算方法</th></tr></thead><tbody>
+<tr><td>IS</td><td>各バルク接合の飽和電流。既定 1e-14 A</td></tr>
+<tr><td>CGSO / CGDO / CGBO</td><td>重なり容量（F/m）。順に W、W、L を掛けます。</td></tr>
+<tr><td>CBD / CBS</td><td>バルク・ドレイン間とバルク・ソース間のゼロバイアス容量（F）。省略時は CJ（F/m²）× AD または AS（m²）です。</td></tr>
+<tr><td>CJSW</td><td>側壁容量（F/m）。素子の PD または PS（m）を掛けて加算します。</td></tr>
+<tr><td>PB / MJ / MJSW</td><td>接合電位、底面と側壁の傾斜係数。既定は 0.8 V、0.5、0.33 です。</td></tr>
+</tbody></table>
+</section>
+<section id="api"><small>03　 /　 SHIKI API</small><h2>既存の部品に容量を設定する</h2>
+<pre><code>import kairo as k
+
+fn main() -&gt; Result[Unit, String] effects { Console } {
+  let m = k.mosfet(1, 0, 0, 0, false, 1.2, 0.001, 0.0, 0.0, 0.6)
+  let sw = k.mos_parasitics(m, 1e-12, 2e-12, 5e-13, 1e-13,
+                            2e-12, 0.0, 0.8, 0.5, 0.5)?
+  let parts = [k.voltage(2, 0, -2.0), k.resistor(2, 1, 100.0), sw]
+  println(k.dc(parts)?.i[2])
+  Ok(())
+}</code></pre>
+<dl>
+<dt>mos_parasitics(part, isat, cgs, cgd, cgb, cbd, cbs, pb, mj, fc)</dt><dd>バルク接合と重なり容量を設定し直します。Shiki API の容量は、寸法を掛けた後の値（F）です。</dd>
+<dt>mos_sidewalls(part, drain, source, pb, mjsw, fc)</dt><dd>側壁容量を追加します。mos_parasitics の後に使います。</dd>
+<dt>bjt_storage(part, tf, tr, cje, cjc, vje, vjc, mje, mjc, fc)</dt><dd>BE と BC の電荷モデルを設定します。時間は秒、容量は F、電位は V です。</dd>
+<dt>diode_storage(part, tt, cjo, vj, grade, fc)</dt><dd>単体ダイオードの走行時間と空乏層容量を指定します。SPICE では TT、CJO、VJ、M、FC に対応します。</dd>
+</dl>
+<h3>モデルの範囲と検証</h3>
+<p>容量と走行時間の既定値は 0 です。接合容量は C(V) = C₀(1 − V / VJ)<sup>−M</sup> とし、順方向電圧が FC × VJ を超えた領域では容量を接線で延長します。FC の既定値は 0.5 です。過渡解析では電荷の差分を時間刻みで割り、交流解析では動作点の微分容量を使います。CSV の端子電流には変位電流を含みます。</p>
+<p>温度は 27 °C 固定です。MOS の反転層電荷の分配、ボディダイオードの逆回復・降伏、BJT の高注入効果と電流依存の走行時間は扱いません。結果はここに示したモデルの比較で、実部品の特性を保証するものではありません。</p>
+<p>Python 3 と ngspice があれば、次のコマンドで 4 回路の照合とグラフ用 CSV の生成を再現できます。</p>
+<pre><code>python3 tests/compare_charge.py storage.csv</code></pre>
+</section></article></main>
+<footer><a href="devices.html">← トランジスタとサブ回路</a><a href="https://github.com/ks250206/kairo/tree/main/circuits">回路ファイル一覧 ↗</a></footer>
+</body></html>

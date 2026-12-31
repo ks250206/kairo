@@ -15,7 +15,7 @@
 </nav></header>
 <main id="top">
 
-<div class="intro"><small>DEVICE MODELS　 /　 KAIRO v0.3.0</small>
+<div class="intro"><small>DEVICE MODELS　 /　 KAIRO v0.4.0</small>
 <h1>トランジスタとサブ回路</h1>
 <p>NMOS と PMOS を 1 個ずつ使ってインバータを作り、2 段つないでみましょう。<br>入力を 0 V から 3.3 V まで上げると、1 段目の電圧は下がり、2 段目は上がります。</p></div>
 <section class="scope" aria-label="CMOS バッファの直流伝達特性">
@@ -57,7 +57,7 @@ Mp y a p p pch W=10u L=1u
 <tr><td>LAMBDA</td><td>チャネル長変調係数</td><td>0 V⁻¹</td></tr>
 <tr><td>GAMMA / PHI</td><td>基板効果係数と表面電位</td><td>0 / 0.6 V</td></tr>
 </tbody></table>
-<p>Level 1 の遮断・線形・飽和領域と、ソースとドレインが反転した場合を扱います。ボディダイオード、ゲート電流、寄生容量は含みません。理想的な対称回路で LAMBDA を 0 にすると、両素子が飽和する点で出力電圧が一意に定まらないことがあります。</p>
+<p>Level 1 の遮断・線形・飽和領域と、ソースとドレインが反転した場合を扱います。バルク接合のダイオードは標準で有効です。<a href="charge.html#mos">ゲートの重なり容量と接合容量</a>を指定できます。理想的な対称回路で LAMBDA を 0 にすると、両素子が飽和する点で出力電圧が一意に定まらないことがあります。</p>
 </section>
 <section id="bjt"><small>02　 /　 BJT</small><h2>エミッタ接地増幅器の利得を求める</h2>
 <p>Q の端子はコレクタ、ベース、エミッタの順です。<code>Vin</code> の直流 1 V で動作点を求め、この点で線形化して交流解析します。交流入力は 1 V なので、<code>V(out)_mag</code> がそのまま電圧利得の大きさです。</p>
@@ -75,7 +75,7 @@ Cl out 0 10n
 ./kairo circuits/pnp.cir &gt; pnp.csv
 ./kairo circuits/switch.cir &gt; transient.csv</code></pre>
 <p>10 Hz では利得の大きさが約 4.00、位相が約 179.93° です。外付けの 10 nF の影響で、1 MHz では約 0.0323 まで利得が低下します。</p>
-<p>NPN と PNP は 27 °C の Ebers–Moll モデルです。飽和電流 IS の既定値は 1e-16 A、順方向電流増幅率 BF は 100、逆方向 BR は 1 です。VAF はアーリー電圧で、0 または省略時はアーリー効果を無効にします。ベース電流は内部で解き、CSV の <code>I(q1)</code> にはコレクタ流入電流を出します。電荷蓄積と内部容量は含みません。</p>
+<p>NPN と PNP は 27 °C の Ebers–Moll モデルです。飽和電流 IS の既定値は 1e-16 A、順方向電流増幅率 BF は 100、逆方向 BR は 1 です。VAF はアーリー電圧で、0 または省略時はアーリー効果を無効にします。ベース電流は内部で解き、CSV の <code>I(q1)</code> にはコレクタ流入電流を出します。<a href="charge.html">電荷蓄積と内部容量</a>を指定するとターンオフ遅延も調べられます。</p>
 </section>
 <section id="sub"><small>03　 /　 SUBCIRCUITS</small><h2>同じ回路を異なる値で再利用する</h2>
 <p><code>.subckt</code> と <code>.ends</code> で回路を定義し、X で呼び出します。端子は定義と同じ順に渡します。次の分圧器では上側の抵抗だけを変更して、6 V から 3 V と 2 V を取り出します。</p>
@@ -110,8 +110,8 @@ fn main() -&gt; Result[Unit, String] effects { Console } {
 <h3>ngspice との比較</h3>
 <p>ngspice 44.2 と同じ入力点で出力電圧を比較しました。交流は複素電圧の差の絶対値です。数値はこの例題での比較結果です。</p>
 <table><thead><tr><th>回路</th><th>点数</th><th>最大絶対差</th></tr></thead><tbody>
-<tr><td>NMOS</td><td>51</td><td>10.02 nV</td></tr>
-<tr><td>CMOS 2 段</td><td>67</td><td>4.01 nV</td></tr>
+<tr><td>NMOS</td><td>51</td><td>10.00 nV</td></tr>
+<tr><td>CMOS 2 段</td><td>67</td><td>4.00 nV</td></tr>
 <tr><td>PNP</td><td>51</td><td>2.76 µV</td></tr>
 <tr><td>NPN 増幅器</td><td>26</td><td>0.461 µV</td></tr>
 </tbody></table>

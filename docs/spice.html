@@ -14,7 +14,7 @@
 <a href="#run">導入</a><a href="#syntax">対応構文</a><a href="./#api">API</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
 </nav></header>
 <main id="top">
-<div class="intro"><small>SPICE　 /　 KAIRO v0.3.0</small>
+<div class="intro"><small>SPICE　 /　 KAIRO v0.4.0</small>
 <h1>半波整流回路を解析する</h1>
 <p>50 Hz の交流をダイオードで整流し、10 µF のコンデンサで平滑化します。<br>入力が負の間も、コンデンサが負荷に電流を供給するので、出力電圧はゆっくり下がります。</p></div>
 <section class="scope" aria-label="整流回路の計算結果">
@@ -63,13 +63,13 @@ RL out 0 1k
 <dt>SIN(offset amplitude frequency)</dt><dd>正弦波。DC 省略時の動作点にはオフセットを使います。</dd>
 <dt>PULSE(low high delay rise fall width period)</dt><dd>周期パルス。立ち上がりと立ち下がりには正の時間を指定します。例は <code>V1 in 0 PULSE(0 5 1m 1u 1u 2m 5m)</code> です。</dd>
 <dt>D1 anode cathode model</dt><dd>ダイオード。<code>.model model D(IS=1e-14 N=1)</code> で飽和電流と理想係数を指定します。27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。</dd>
-<dt>M / Q / X</dt><dd><a href="devices.html">MOSFET、BJT、サブ回路のガイド</a>で端子順、モデル定義、パラメータの指定方法を確認できます。</dd></dl>
+<dt>M / Q / X</dt><dd><a href="devices.html">MOSFET、BJT、サブ回路のガイド</a>で端子順とモデル定義を確認できます。<a href="charge.html">寄生容量と電荷蓄積の指定方法</a>も参照してください。</dd></dl>
 <h3>読み込みの注意点</h3>
 <p>倍率は T、G、MEG、K、M、U、N、P、F に対応します。M はミリ、MEG はメガです。単位の文字は付けずに 10k、1u と書きます。行頭の *、行末の ; と $ はコメントです。継続行 +、.title、.end も使えます。</p>
-<p>SPICE の一部を実装しています。ダイオードの直列抵抗・接合容量・降伏、従属源、.include、パラメータ式、.control、.print は未対応です。</p>
+<p>SPICE の一部を実装しています。ダイオードの直列抵抗・降伏、従属源、.include、パラメータ式、.control、.print は未対応です。</p>
 </section>
 <section id="accuracy"><small>03　 /　 VALIDATION</small><h2>ngspice と比較する</h2>
-<p>後退オイラー法で 1 回進めた結果と、半分の刻みで 2 回進めた結果を比較します。コンデンサ電圧またはコイル電流の差が許容範囲を超えると、刻みを縮めて再計算します。相対許容値は <code>--rtol</code>、絶対許容値は 1 µV と 1 nA です。これは各ステップでの判定で、波形全体の誤差上限を保証するものではありません。</p>
+<p>後退オイラー法で 1 回進めた結果と、半分の刻みで 2 回進めた結果を比較します。コンデンサ電圧、コイル電流、または半導体内部の電荷の差が許容範囲を超えると、刻みを縮めて再計算します。相対許容値は <code>--rtol</code>、絶対許容値は 1 µV と 1 nA です。これは各ステップでの判定で、波形全体の誤差上限を保証するものではありません。</p>
 <table><thead><tr><th>相対許容値</th><th>最大絶対差</th><th>二乗平均平方根</th></tr></thead>
 <tbody><tr><td>1e-3（既定）</td><td>5.82 mV</td><td>2.87 mV</td></tr><tr><td>1e-5</td><td>1.44 mV</td><td>0.994 mV</td></tr></tbody></table>
 <p>この回路の出力電圧を ngspice 44.2 と比較しました。参照波形の最大時間刻みは 1 µs です。0〜40 ms の間で、kairo の出力時刻 401 点に参照波形を線形補間して差を求めています。</p>
