@@ -23,4 +23,4 @@ for file in LICENSE THIRD-PARTY.txt Apache-2.0.txt COPYRIGHT-library.html; do
 done
 chmod -R a+rX "$out"
 tar -C "$work" -czf "target/$pkg.tar.gz" "$pkg"
-(cd target && sha256sum "$pkg.tar.gz" > "$pkg.tar.gz.sha256")
+(cd target; if command -v sha256sum >/dev/null; then sha256sum "$pkg.tar.gz"; else shasum -a 256 "$pkg.tar.gz"; fi > "$pkg.tar.gz.sha256")

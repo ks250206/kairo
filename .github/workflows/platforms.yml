@@ -1,0 +1,62 @@
+name: Native platforms
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'cli/**', 'kairo', 'shiki.toml', 'tests/platforms.py', '.github/workflows/platforms.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            triple: aarch64-unknown-linux-gnu
+            checksum: cc36a7cbcac90d8a6cfb4e0818ff1fa40d98c9f38b93f00bfc3e79d2e790a4d6
+          - os: macos-15
+            triple: aarch64-apple-darwin
+            checksum: f8743441d6699fd4999dd38b4e3e44c4f5968888086c24e75f28764b2aa81e83
+          - os: windows-2025
+            triple: x86_64-pc-windows-msvc
+            checksum: 851044250a167b1e175e61ca0f7cbca8ae8858de92eeeeb374faab6e5d1df80b
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Shiki 0.14.3
+        shell: python
+        run: |
+          import hashlib, os, pathlib, subprocess, zipfile
+          name = 'shiki-0.14.3-${{ matrix.triple }}'
+          folder = pathlib.Path(os.environ['RUNNER_TEMP'])
+          archive = folder / 'shiki.zip'
+          subprocess.run(['curl', '--retry', '3', '-fsSL', 'https://github.com/ks250206/shiki-lang/releases/download/v0.14.3/'+name+'.zip', '-o', archive],check=True)
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == '${{ matrix.checksum }}'
+          zipfile.ZipFile(archive).extractall(folder)
+          if os.name != 'nt':
+              (folder / name / 'shiki').chmod(0o755)
+          with open(os.environ['GITHUB_PATH'],'a') as f:
+              print(folder / name, file=f)
+      - if: runner.os != 'Windows'
+        run: sh cli/build-native.sh
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat" -arch=x64
+          python cli/build-windows.py
+      - run: python tests/platforms.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kairo-${{ matrix.triple }}
+          path: |
+            target/*.tar.gz
+            target/*.zip
+            target/*.sha256
+          if-no-files-found: error
