@@ -1,0 +1,81 @@
+import solver as k
+
+@test fn divider_and_power_balance() -> Result[Unit, String] {
+  let s = k.dc([k.voltage(1, 0, 5.0), k.resistor(1, 2, 1000.0), k.resistor(2, 0, 2000.0)])?
+  assert s.v[0] == 0.0
+  assert (s.v[2] - 10.0 / 3.0).abs() < 1e-12
+  assert (s.i[1] - 1.0 / 600.0).abs() < 1e-14
+  assert (s.i[0] + s.i[1]).abs() < 1e-14
+  assert (5.0 * s.i[0] + 3000.0 * s.i[1] * s.i[1]).abs() < 1e-12
+  Ok(())
+}
+
+@test fn bridge_with_floating_source() -> Result[Unit, String] {
+  let s = k.dc([k.voltage(1, 2, 6.0), k.resistor(1, 0, 2.0), k.resistor(0, 2, 1.0), k.current(2, 1, 1.0)])?
+  assert (s.v[1] - 4.0).abs() < 1e-12 && (s.v[2] + 2.0).abs() < 1e-12
+  assert (s.i[0] + 1.0).abs() < 1e-12
+  Ok(())
+}
+
+@test fn dc_reactive_limits() -> Result[Unit, String] {
+  let s = k.dc([k.current(0, 1, 0.01), k.inductor(1, 2, 1e-3), k.capacitor(2, 0, 1e-6), k.resistor(2, 0, 100.0)])?
+  assert (s.v[1] - 1.0).abs() < 1e-12 && (s.v[2] - 1.0).abs() < 1e-12
+  assert (s.i[1] - 0.01).abs() < 1e-12 && s.i[2].abs() < 1e-12
+  Ok(())
+}
+
+fn rc(volts: F64) -> Array[k.Part] {
+  [k.voltage(1, 0, volts), k.resistor(1, 2, 1000.0), k.capacitor(2, 0, 1e-6)]
+}
+
+@test fn rc_cutoff() -> Result[Unit, String] {
+  let a = k.ac(rc(1.0), 159.15494309189535)?
+  assert (a.re.v[2] - 0.5).abs() < 1e-12
+  assert (a.im.v[2] + 0.5).abs() < 1e-12
+  assert (a.im.i[2] - 0.0005).abs() < 1e-12
+  Ok(())
+}
+
+@test fn series_resonance() -> Result[Unit, String] {
+  let parts = [k.voltage(1, 0, 1.0), k.resistor(1, 2, 10.0), k.inductor(2, 3, 0.01), k.capacitor(3, 0, 1e-4)]
+  let a = k.ac(parts, 159.15494309189535)?
+  assert (a.re.i[1] - 0.1).abs() < 1e-12 && a.im.i[1].abs() < 1e-12
+  assert (a.im.v[3] + 1.0).abs() < 1e-12
+  Ok(())
+}
+
+@test fn charge_then_discharge() -> Result[Unit, String] {
+  let parts = rc(5.0)
+  let mut s = k.zero(parts)?
+  for _ in 0..<20 { s = k.step(parts, s, 0.00005)? }
+  assert (s.v[2] - 5.0 * (1.0 - 1.05.pow(-20.0))).abs() < 1e-10
+  let off = k.step(rc(0.0), s, 0.001)?
+  assert (off.v[2] - s.v[2] / 2.0).abs() < 1e-12 && off.i[2] < 0.0
+  Ok(())
+}
+
+@test fn inductor_current_history() -> Result[Unit, String] {
+  let parts = [k.voltage(1, 0, 10.0), k.resistor(1, 2, 5.0), k.inductor(2, 0, 0.05)]
+  let first = k.step(parts, k.zero(parts)?, 0.01)?
+  let second = k.step(parts, first, 0.01)?
+  assert (first.i[2] - 1.0).abs() < 1e-12 && (second.i[2] - 1.5).abs() < 1e-12
+  Ok(())
+}
+
+@test fn invalid_inputs() -> Result[Unit, String] {
+  assert k.dc([]).is_err()
+  assert k.dc([k.resistor(1, 0, 0.0)]).is_err()
+  assert k.dc([k.capacitor(0, 1, -0.01)]).is_err()
+  assert k.dc([k.voltage(1, 1, 5.0)]).is_err()
+  assert k.dc([k.current(-1, 0, 5.0)]).is_err()
+  assert k.ac(rc(1.0), 0.0).is_err()
+  assert k.step(rc(1.0), k.zero(rc(1.0))?, 0.0).is_err()
+  assert k.step(rc(1.0), k.zero([k.resistor(1, 0, 1.0)])?, 0.001).is_err()
+  Ok(())
+}
+
+@test fn singular_networks() {
+  assert k.dc([k.voltage(1, 0, 1.0), k.voltage(1, 0, 2.0)]).is_err()
+  assert k.dc([k.resistor(1, 2, 10.0), k.current(2, 1, 0.01)]).is_err()
+  assert k.dc([k.capacitor(1, 0, 1e-6)]).is_err()
+}

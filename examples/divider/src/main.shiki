@@ -1,0 +1,9 @@
+import kairo as k
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let parts = [k.voltage(1, 0, 5.0), k.resistor(1, 2, 1000.0), k.resistor(2, 0, 2000.0)]
+  let s = k.dc(parts)?
+  println(s.v[2])
+  println(s.i[1])
+  Ok(())
+}

@@ -1,0 +1,190 @@
+import std.linalg as la
+
+/// Two terminals a,b. Voltage is Va-Vb and positive current flows from a to b.
+pub struct Part {
+  kind: String,
+  a: Int,
+  b: Int,
+  value: F64,
+}
+
+pub fn resistor(a: Int, b: Int, ohm: F64) -> Part {
+  Part { kind: "R", a: a, b: b, value: ohm }
+}
+
+pub fn capacitor(a: Int, b: Int, farad: F64) -> Part {
+  Part { kind: "C", a: a, b: b, value: farad }
+}
+
+pub fn inductor(a: Int, b: Int, henry: F64) -> Part {
+  Part { kind: "L", a: a, b: b, value: henry }
+}
+
+pub fn voltage(a: Int, b: Int, volts: F64) -> Part {
+  Part { kind: "V", a: a, b: b, value: volts }
+}
+
+pub fn current(a: Int, b: Int, amps: F64) -> Part {
+  Part { kind: "I", a: a, b: b, value: amps }
+}
+
+/// v includes ground at index 0. i follows the part order.
+pub struct State {
+  pub v: Array[F64],
+  pub i: Array[F64],
+}
+
+pub struct Phasor {
+  pub re: State,
+  pub im: State,
+}
+
+fn validate(parts: Array[Part]) -> Result[Int, String] {
+  if parts.len() == 0 {
+    return Err("empty circuit")
+  }
+  let mut n = 0
+  for e in parts {
+    if e.a < 0 || e.b < 0 || e.a == e.b {
+      return Err("invalid terminals")
+    }
+    if e.a > n { n = e.a }
+    if e.b > n { n = e.b }
+    if !e.value.is_finite() {
+      return Err("non-finite component value")
+    }
+    if e.kind != "I" && e.kind != "V" && e.value <= 0.0 {
+      return Err("R, L and C must be positive")
+    }
+  }
+  // A connected graph on n+1 nodes needs at least n branches.
+  if n > parts.len() {
+    return Err("use consecutive nodes starting at ground 0")
+  }
+  Ok(n)
+}
+
+/// Zero initial voltages and currents for a transient run.
+pub fn zero(parts: Array[Part]) -> Result[State, String] {
+  let n = validate(parts)?
+  Ok(State { v: Array.filled(n + 1, 0.0), i: Array.filled(parts.len(), 0.0) })
+}
+
+fn unpack(x: Array[F64], offset: Int, nodes: Int, count: Int) -> State {
+  let mut v = [0.0]
+  let mut i: Array[F64] = []
+  for j in 0..<nodes { v = v.push(x[offset + j]) }
+  for j in 0..<count { i = i.push(x[offset + nodes + j]) }
+  State { v: v, i: i }
+}
+
+// Unknowns are node potentials (excluding ground) followed by branch currents.
+// Each branch contributes KCL entries and one equation p*(Va-Vb) + q*I = rhs.
+fn solve(parts: Array[Part], prev: State, dt: F64, omega: F64) -> Result[Phasor, String] {
+  let n = validate(parts)?
+  let m = n + parts.len()
+  let blocks = if omega > 0.0 { 2 } else { 1 }
+  let size = blocks * m
+  if dt > 0.0 {
+    if prev.v.len() != n + 1 || prev.i.len() != parts.len() || prev.v[0] != 0.0 {
+      return Err("incompatible previous state")
+    }
+    for value in prev.v { if !value.is_finite() {
+      return Err("invalid voltage")
+    }
+    }
+    for value in prev.i { if !value.is_finite() {
+      return Err("invalid current")
+    }
+    }
+  }
+  let mut matrix = Array.filled(size * size, 0.0)
+  let mut rhs = Array.filled(size, 0.0)
+  for j in 0..<parts.len() {
+    let e = parts[j]
+    let k = n + j
+    let mut p = 1.0
+    let mut q = 0.0
+    let mut pi = 0.0
+    let mut qi = 0.0
+    if e.kind == "V" {
+      rhs[k] = e.value
+    } else if e.kind == "I" {
+      p = 0.0
+      q = 1.0
+      rhs[k] = e.value
+    } else if e.kind == "R" {
+      q = -e.value
+    } else if e.kind == "C" {
+      p = 0.0
+      q = 1.0
+      pi = -omega * e.value
+      if dt > 0.0 {
+        p = -e.value / dt
+        rhs[k] = p * (prev.v[e.a] - prev.v[e.b])
+      }
+    } else {
+      qi = -omega * e.value
+      if dt > 0.0 {
+        q = -e.value / dt
+        rhs[k] = q * prev.i[j]
+      }
+    }
+    let scale = p.abs().max(q.abs()).max(pi.abs()).max(qi.abs())
+    if !scale.is_finite() || !rhs[k].is_finite() {
+      return Err("component overflow")
+    }
+    rhs[k] = rhs[k] / scale
+    // AC uses the real block matrix [Re -Im; Im Re].
+    for block in 0..<blocks {
+      let base = block * m
+      let other = (1 - block) * m
+      let sign = if block == 0 { -1.0 } else { 1.0 }
+      let row = (base + k) * size
+      matrix[row + base + k] = q / scale
+      if blocks == 2 { matrix[row + other + k] = sign * qi / scale }
+      for terminal in 0..<2 {
+        let node = if terminal == 0 { e.a } else { e.b }
+        let direction = if terminal == 0 { 1.0 } else { -1.0 }
+        if node > 0 {
+          let col = node - 1
+          matrix[(base + col) * size + base + k] = direction
+          matrix[row + base + col] = direction * p / scale
+          if blocks == 2 { matrix[row + other + col] = direction * sign * pi / scale }
+        }
+      }
+    }
+  }
+  let x = la.solve(la.from_flat(size, size, matrix)?, rhs)?
+  for value in x { if !value.is_finite() {
+    return Err("non-finite solution")
+  }
+  }
+  let real = unpack(x, 0, n, parts.len())
+  let imag = if blocks == 2 { unpack(x, m, n, parts.len()) } else { State { v: [], i: [] } }
+  Ok(Phasor { re: real, im: imag })
+}
+
+/// DC operating point. Capacitors are open and inductors shorted.
+pub fn dc(parts: Array[Part]) -> Result[State, String] {
+  let empty = State { v: [], i: [] }
+  Ok(solve(parts, empty, 0.0, 0.0)?.re)
+}
+
+/// One backward Euler step using source values at the end of the interval.
+pub fn step(parts: Array[Part], previous: State, seconds: F64) -> Result[State, String] {
+  if !seconds.is_finite() || seconds <= 0.0 {
+    return Err("invalid time step")
+  }
+  Ok(solve(parts, previous, seconds, 0.0)?.re)
+}
+
+/// Sinusoidal steady state, real source phasors and exp(+j omega t).
+pub fn ac(parts: Array[Part], hz: F64) -> Result[Phasor, String] {
+  let omega = 6.283185307179586 * hz
+  if !omega.is_finite() || omega <= 0.0 {
+    return Err("invalid frequency")
+  }
+  let empty = State { v: [], i: [] }
+  solve(parts, empty, 0.0, omega)
+}

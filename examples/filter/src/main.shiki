@@ -1,0 +1,13 @@
+import kairo as k
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let parts = [k.voltage(1, 0, 1.0), k.resistor(1, 2, 1000.0), k.capacitor(2, 0, 1e-6)]
+  println("frequency_Hz,real_V,imag_V,gain")
+  for hz in [10.0, 100.0, 159.15494309189535, 1000.0, 10000.0] {
+    let a = k.ac(parts, hz)?
+    let x = a.re.v[2]
+    let y = a.im.v[2]
+    println(hz.to_string() + "," + x.to_string() + "," + y.to_string() + "," + (x * x + y * y).sqrt().to_string())
+  }
+  Ok(())
+}

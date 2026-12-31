@@ -1,0 +1,14 @@
+import kairo as k
+
+fn main() -> Result[Unit, String] effects { Console } {
+  let parts = [k.voltage(1, 0, 5.0), k.resistor(1, 2, 1000.0), k.capacitor(2, 0, 1e-6)]
+  let mut s = k.zero(parts)?
+  let dt = 0.00005
+  println("time_s,vout_V")
+  println("0,0")
+  for j in 1..=100 {
+    s = k.step(parts, s, dt)?
+    println((j.to_f64() * dt).to_string() + "," + s.v[2].to_string())
+  }
+  Ok(())
+}
