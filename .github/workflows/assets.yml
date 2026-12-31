@@ -1,0 +1,50 @@
+name: Attach verified Linux release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test the tagged version
+        run: |
+          set -eu
+          test "v$(sed -n 's/^version = "\(.*\)"/\1/p' shiki.toml)" = "$GITHUB_REF_NAME"
+          pkg=shiki-0.14.3-x86_64-unknown-linux-gnu
+          curl --retry 3 -fsSL "https://github.com/ks250206/shiki-lang/releases/download/v0.14.3/$pkg.zip" -o "$RUNNER_TEMP/shiki.zip"
+          echo "e2082277c045bcc45dc8e8f962166479e806009669a1e4b276796da3272549c4  $RUNNER_TEMP/shiki.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/shiki.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/$pkg/shiki"
+          export PATH="$RUNNER_TEMP/$pkg:$PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y ngspice
+          sh cli/build-native.sh
+          sh tests/native.sh target/kairo-*-linux-x86_64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: target/*.tar.gz*
+          if-no-files-found: error
+  upload:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-release
+      - name: Attach archive and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c *.sha256
+          gh release upload "$GITHUB_REF_NAME" *.tar.gz *.tar.gz.sha256 --repo "$GITHUB_REPOSITORY"
