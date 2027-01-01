@@ -16,7 +16,7 @@
 <div class="intro"><small>REFERENCE　 /　 KAIRO v0.8.0 開発版</small>
 <h1>回路を描いて、条件を変えてみる</h1>
 <p>抵抗の公差や温度で、出力はどれだけ変わるでしょうか。<br>ブラウザだけで始められる Studio と、外部ファイルを扱える CLI の使い方を紹介します。</p>
-<div class="launch"><a href="studio.html">▶　Studio を開く</a><a href="spice.html#run">CLI の準備 →</a></div></div>
+<div class="launch"><a href="studio.html">▶　Studio を開く</a><a href="./#start">Shiki のライブラリとして使う →</a><a href="spice.html#run">CLI の準備 →</a></div></div>
 <article>
 <section id="web"><small>01　 /　 STUDIO</small><h2>波形を見ながら回路図を編集する</h2>
 <p>Studio を開くと、RC 回路の出力が表示されます。抵抗 R1 を選んで値を <code>1k</code> から <code>2k</code> に変え、「解析する」を押してください。1.25 ms での出力が約 3.39 V から 2.17 V に下がります。グラフ下のスライダーで時刻を動かし、信号の一覧で別の端子や電流に切り替えられます。</p>
@@ -144,6 +144,7 @@ R1 in 0 {scaled(1k,scale)}
 <p>1 回路につき 1 解析です。.control や暗号化モデル、独自構文は対象外です。複数の解析結果を含む RAW は変換時に先頭のプロットを使います。ngspice で .meas 付き回路の波形を得る場合は --wave を付けてください。標準 CLI の測定・FFT は Shiki で実行します。</p>
 </section>
 <section id="api"><small>07　 /　 API</small><h2>入出力と Shiki API</h2>
+<p>Shiki から呼び出す場合は、<a href="./#start">プロジェクトへの追加と最初の回路</a>、<a href="./#api">部品・解析関数の一覧</a>も参照してください。</p>
 <pre><code>./kairo --format json circuits/monte.cir &gt; trials.json
 ./kairo --format raw circuits/filter.cir &gt; filter.raw
 ./kairo --format svg --trace 'V(out)_mag' circuits/filter.cir &gt; filter.svg

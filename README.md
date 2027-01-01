@@ -2,7 +2,7 @@
 
 Shiki で電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立源、従属源、式で定義する電源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
 
-[日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
+[日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [ライブラリとして使う](https://ks250206.github.io/kairo/#start) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
 
 ## v0.8 開発版の変更点
 
@@ -217,12 +217,22 @@ RL out 0 1k
 
 ## 自分のプロジェクトで使う
 
-プロジェクトと同じ親ディレクトリに kairo を clone し、プロジェクトの `shiki.toml` に依存関係を追加します。
+Shiki 0.14.3 と Git を用意し、安定版を追加します。既存のプロジェクトでは最後のコマンドだけ実行してください。
+
+```sh
+shiki new circuit_demo
+cd circuit_demo
+shiki add kairo --git https://github.com/ks250206/kairo.git --tag v0.7.0
+```
+
+ローカルの開発版を使う場合は、上の `shiki add` の代わりに、隣のディレクトリに kairo を clone して `shiki.toml` に次の設定を追加します。
 
 ```toml
 [dependencies]
 kairo = { path = "../kairo" }
 ```
+
+`src/main.shiki` を次の内容にして `shiki --frontend stage0 run` を実行します。[ガイド](https://ks250206.github.io/kairo/#start)にはエラー処理、負荷抵抗の変更、SPICE 文字列の解析例もあります。
 
 ```shiki
 import kairo as k

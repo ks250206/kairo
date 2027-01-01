@@ -17,7 +17,7 @@
 <div class="intro"><small>SHIKI LIBRARY　 /　 v0.8.0 開発版</small>
 <h1>Shiki で電子回路を解く</h1>
 <p>kairo は、電子回路の電圧と電流を求める Shiki ライブラリです。<br>まずは抵抗とコンデンサの値を変えて、充電の速さを比べてみましょう。</p>
-<div class="launch"><a href="studio.html">▶　回路図エディタで解析する</a><a href="reference.html">v0.8 の機能と使い方 →</a></div>
+<div class="launch"><a href="studio.html">▶　回路図エディタで解析する</a><a href="#start">Shiki のライブラリとして使う →</a><a href="reference.html">v0.8 の機能と使い方 →</a></div>
 <a class="jump" href="reference.html#hierarchy">階層型回路図を編集する →</a><br><a class="jump" href="spice.html#native">各 OS の CLI を入手する →</a><br><a class="jump" href="analysis.html">SPICE で遅延・電力・利得を測る →</a><br><a class="jump" href="charge.html">ボディダイオード・寄生容量・電荷蓄積 →</a><br><a class="jump" href="devices.html">MOSFET・BJT・サブ回路のガイド →</a><br><a class="jump" href="spice.html">SPICE ファイルで半波整流回路を解析する →</a></div>
 <section class="lab" aria-label="RC 充電シミュレーター">
 <div class="controls">
@@ -44,32 +44,90 @@
 
 <article>
 <section id="start">
-<small>01　 /　 SETUP</small><h2>最初の計算</h2>
-<p><a href="https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3">Shiki 0.14.3 の CLI</a> を PATH に置きます。Linux では展開した shiki に実行権限があることを確認してください。以下のコマンドでテストと分圧回路の例を実行できます。</p>
-<pre><code>git clone https://github.com/ks250206/kairo
-cd kairo
-shiki --frontend stage0 test
-(cd examples/divider &amp;&amp; shiki --frontend stage0 run)</code></pre>
-<p>自分の Shiki プロジェクトで使う場合は、プロジェクトと同じ親ディレクトリに kairo を置き、<code>shiki.toml</code> の依存関係に追加します。</p>
+<small>01　 /　 SHIKI LIBRARY</small><h2>Shiki のライブラリとして使う</h2>
+<p>自分のプログラムから <code>import kairo as k</code> で回路を作り、計算結果を数値として取り出せます。まずは 5 V を 2 本の抵抗で分圧し、出力電圧と電流を求めます。必要なのは <a href="https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3">Shiki 0.14.3</a> と Git です。kairo の CLI は不要です。</p>
+<h3>1. プロジェクトに kairo を追加する</h3>
+<p>新しく始める場合は、ターミナルで次の 3 行を実行します。既存のプロジェクトでは <code>shiki.toml</code> があるディレクトリで最後の 1 行だけを実行してください。</p>
+<pre><code id="install">shiki new circuit_demo
+cd circuit_demo
+shiki add kairo --git https://github.com/ks250206/kairo.git --tag v0.7.0</code></pre>
+<p>これで安定版 <a href="https://github.com/ks250206/kairo/releases/tag/v0.7.0">v0.7.0</a> が <code>shiki.toml</code> の依存関係に加わり、<code>shiki.lock</code> に取得したコミットが記録されます。このページの分圧・充電・周波数応答の例は安定版で実行できます。</p>
+<details>
+<summary>ローカルの kairo や v0.8 開発版を使う場合</summary>
+<p>開発版の API を試す場合は、上の <code>shiki add</code> の代わりに、プロジェクトのルートから次のコマンドを実行します。すでに隣のディレクトリに kairo があれば 2 行目だけで構いません。</p>
+<pre><code>git clone https://github.com/ks250206/kairo.git ../kairo
+shiki add kairo --path ../kairo</code></pre>
+<p>次の設定が <code>shiki.toml</code> に追加されます。<code>path</code> には、このファイルから見て kairo の <code>shiki.toml</code> があるディレクトリを指定します。</p>
 <pre><code>[dependencies]
 kairo = { path = "../kairo" }</code></pre>
-<h3>5 V を 2 本の抵抗で分圧する</h3>
-<p>下のコードをプロジェクトの <code>src/main.shiki</code> に保存し、<code>shiki --frontend stage0 run</code> を実行します。節点 0 は接地、1 は電源の正極、2 は抵抗の接続点です。</p>
+</details>
+<h3 id="dc">2. 回路を組んで直流動作点を求める</h3>
+<p><code>src/main.shiki</code> を次の内容にします。節点 0 は接地、節点 1 は電源の正極、節点 2 は R1 と R2 の接続点です。同じ番号を使った端子同士が電気的につながります。</p>
 <pre><code id="divider">import kairo as k
 
 fn main() -&gt; Result[Unit, String] effects { Console } {
-  let parts = [k.voltage(1, 0, 5.0), k.resistor(1, 2, 1000.0), k.resistor(2, 0, 2000.0)]
+  let parts = [
+    k.voltage(1, 0, 5.0),       // 電源 5 V
+    k.resistor(1, 2, 1000.0),   // R1  1 kΩ
+    k.resistor(2, 0, 2000.0)    // R2  2 kΩ
+  ]
   let s = k.dc(parts)?
   println(s.v[2])
   println(s.i[1])
   Ok(())
 }</code></pre>
-<p>出力は電圧 5 × 2000 / (1000 + 2000) ≈ 3.333 V と、抵抗の電流 0.001667 A です。電源の電流 <code>s.i[0]</code> は負になります。電源が電力を供給するとき、電流は電源の内部を負極から正極に向かって流れるためです。</p>
+<p><code>k</code> はこのファイルで使う kairo の別名です。部品の値は SI 単位で渡します。例えば 1 kΩ は <code>1000.0</code>、1 µF は <code>1e-6</code> です。<code>k.dc(parts)</code> は <code>Result[State, String]</code> を返します。末尾の <code>?</code> は成功時に計算結果を取り出し、失敗時にはエラーを呼び出し元へ返します。</p>
+<h3>3. 実行して電圧と電流を読む</h3>
+<pre><code>shiki --frontend stage0 run</code></pre>
+<p>出力の 1 行目は節点 2 の電圧（V）、2 行目は R1 の電流（A）です。</p>
+<pre><code>3.333333333333333
+0.0016666666666666668</code></pre>
+<table><thead><tr><th>式</th><th>添字の意味</th><th>この回路の値</th></tr></thead><tbody>
+<tr><td>s.v[2]</td><td>節点番号 2 の接地に対する電圧</td><td>約 3.333 V</td></tr>
+<tr><td>s.i[1]</td><td>parts[1] の R1 を節点 1 から 2 へ流れる電流</td><td>約 1.667 mA</td></tr>
+<tr><td>s.i[0]</td><td>parts[0] の電源の正極に流れ込む電流</td><td>約 −1.667 mA</td></tr>
+</tbody></table>
+<p>電圧は節点番号、電流は部品を並べた順で参照し、どちらも 0 から数えます。電源が回路に電力を供給しているため、正極に流れ込む向きを正とする <code>s.i[0]</code> は負になります。</p>
+<h3 id="reuse">4. 計算を関数にして抵抗値を変える</h3>
+<p>次の例では <code>output</code> が R2 の抵抗値を受け取り、出力電圧を <code>F64</code> で返します。<code>src/main.shiki</code> を丸ごと置き換え、同じコマンドで実行してください。<code>match</code> でエラーを処理するので、ある条件の計算に失敗しても次の抵抗値を試せます。</p>
+<pre><code id="sweep">import kairo as k
+
+fn output(load: F64) -&gt; Result[F64, String] {
+  let parts = [
+    k.voltage(1, 0, 5.0),
+    k.resistor(1, 2, 1000.0),
+    k.resistor(2, 0, load)
+  ]
+  let s = k.dc(parts)?
+  Ok(s.v[2])
+}
+
+fn main() effects { Console } {
+  for load in [1000.0, 2000.0, 4000.0] {
+    match output(load) {
+      Ok(v) =&gt; println(v.to_string() + " V"),
+      Err(msg) =&gt; println("Error: " + msg),
+    }
+  }
+}</code></pre>
+<p>R2 を 1 kΩ、2 kΩ、4 kΩ と変えると、順に 2.5 V、約 3.333 V、4 V が得られます。式 5 × R2 / (1000 + R2) と比べてみてください。試しにリストへ <code>0.0</code> を入れると、抵抗値が正でない場合のエラーも確認できます。</p>
+<h3 id="netlist">SPICE のテキストを Shiki から解析する</h3>
+<p>同じ回路をネットリストで用意した場合は <code>k.run_netlist</code> で CSV 文字列を受け取れます。第 2 引数は過渡解析の相対許容誤差、第 3 引数は測定結果より波形の出力を優先するかどうかです。この例の <code>.op</code> は直流動作点を求めます。</p>
+<pre><code id="netlist-example">import kairo as k
+
+fn main() -&gt; Result[Unit, String] effects { Console } {
+  let text = "V1 in 0 5\nR1 in out 1k\nR2 out 0 2k\n.op\n.end"
+  let csv = k.run_netlist(text, 0.001, false)?
+  println(csv)
+  Ok(())
+}</code></pre>
+<p>CSV の <code>V(out)</code> が先ほどの <code>s.v[2]</code>、<code>I(r1)</code> が <code>s.i[1]</code> に対応します。節点名を保ったまま電圧を数値で取り出す方法は<a href="spice.html#shiki">ネットリストを読み込んで解析する例</a>を参照してください。</p>
+<p>次は<a href="#examples">時間変化と周波数応答</a>を計算するか、<a href="#api">部品と解析関数の一覧</a>から必要な API を探せます。</p>
 </section>
 <section id="examples">
 <small>02　 /　 ANALYSIS</small><h2>RC 回路を時間と周波数で見る</h2>
 <h3>充電波形を CSV に出力する</h3>
-<p>分圧回路の下側の抵抗をコンデンサに置き換えます。<code>zero</code> で充電前の状態を作り、<code>step</code> の戻り値を次の計算に渡します。下のコードには<a href="#top">デモ</a>で選んだ値が反映されます。</p>
+<p>ここからの各例も <code>src/main.shiki</code> に貼り付けて実行できます。分圧回路の下側の抵抗をコンデンサに置き換えます。<code>zero</code> で充電前の状態を作り、<code>step</code> の戻り値を次の計算に渡します。下のコードには<a href="#top">デモ</a>で選んだ値が反映されます。</p>
 <pre><code id="charge">import kairo as k
 
 fn main() -&gt; Result[Unit, String] effects { Console } {
@@ -101,7 +159,7 @@ fn main() -&gt; Result[Unit, String] effects { Console } {
   Ok(())
 }</code></pre>
 <p>遮断周波数での出力は 0.5 − 0.5j V。振幅比は約 0.707、位相は −45° です。1 kHz では振幅比が約 0.157 まで下がります。</p>
-<pre><code># kairo ディレクトリから実行
+<pre><code># 以下は kairo を clone した場合にリポジトリ直下から実行
 (cd examples/charge &amp;&amp; shiki --frontend stage0 run &gt; charge.csv)
 (cd examples/filter &amp;&amp; shiki --frontend stage0 run &gt; filter.csv)</code></pre>
 </section>
@@ -118,7 +176,7 @@ fn main() -&gt; Result[Unit, String] effects { Console } {
 <tr><td>cccs(a, b, sensor, gain)<br>ccvs(a, b, sensor, ohms)</td><td>電流制御の電流源と電圧源。sensor は制御用電圧源の部品番号（0 始まり）</td></tr>
 <tr><td>diode(a, b, saturation, ideality)</td><td>飽和電流 A と理想係数、共に正の値。a はアノード</td></tr><tr><td>mosfet(d, g, s, bulk, pmos, vto, beta, lambda, gamma, phi)</td><td>Level 1。beta = KP × W/L。pmos は Bool</td></tr>
 <tr><td>bjt(c, b, e, pnp, saturation, bf, br, vaf)</td><td>飽和電流 A、順・逆方向電流増幅率、アーリー電圧 V。pnp は Bool</td></tr></tbody></table>
-<p>以下の関数は部品配列 <code>parts: Array[Part]</code> を受け取り、<code>Result</code> を返します。成功時の <code>State</code> は節点番号順の電圧 <code>v</code> と部品順の電流 <code>i</code> を持ちます。スイッチの状態は <code>latched</code> に保持します。配列は 0 始まりです。</p>
+<p>回路を直接組む場合は部品を <code>parts: Array[Part]</code> にまとめ、<code>dc</code> などに渡します。成功時の <code>State</code> は節点番号順の電圧 <code>v</code> と部品順の電流 <code>i</code> を持ちます。スイッチの状態は <code>latched</code> に保持します。配列は 0 始まりです。</p>
 <dl>
 <dt>voltage_switch / current_switch / transmission_line</dt><dd>電圧・電流制御スイッチと無損失伝送線路を作ります。<a href="reference.html#dynamic">回路例と使い方</a></dd>
 <dt>port_roots(parts, a, b, c, d, voltage_input, zeros)</dt><dd>線形集中定数回路の有限の極または零点を複素数の配列で返します。入力端子は a、b、出力端子は c、d です。</dd>

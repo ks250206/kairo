@@ -93,15 +93,22 @@ L1 in 0 1m Rser=1 Isat=0.5 Lmin=80u</code></pre>
 <p>この回路の出力電圧を ngspice 44.2 と比較しました。参照波形の最大時間刻みは 1 µs です。0〜40 ms の間で、kairo の出力時刻 401 点に参照波形を線形補間して差を求めています。</p>
 <pre><code># 比較には Python 3 と ngspice が必要です
 python3 tests/compare_ngspice.py comparison.csv</code></pre>
-<h3>Shiki からネットリストを解析する</h3>
-<p><a href="./#start">依存関係の設定</a>を済ませたら、回路の文字列を直接渡せます。</p>
-<pre><code>import kairo as k
+<h3 id="shiki">Shiki からネットリストを解析する</h3>
+<p><a href="./#start">ライブラリの導入</a>を済ませたら、回路の文字列を直接渡せます。分圧回路の節点 <code>out</code> の電圧を数値で使うには、<code>parse_netlist</code> で部品と節点名を取り出し、<code>dc</code> で直流動作点を求めます。</p>
+<pre><code id="named-node">import kairo as k
 
 fn main() -&gt; Result[Unit, String] effects { Console } {
-  let deck = k.parse_netlist("V1 in 0 5\nR1 in 0 1k\n.op")?
-  println(k.simulate(deck, 0.001)?)
+  let text = "V1 in 0 5\nR1 in out 1k\nR2 out 0 2k\n.op\n.end"
+  let deck = k.parse_netlist(text)?
+  let s = k.dc(deck.parts)?
+  for j in 0..&lt;deck.nodes.len() {
+    if deck.nodes[j] == "out" {
+      println(s.v[j])
+    }
+  }
   Ok(())
 }</code></pre>
+<p><code>deck.nodes[j]</code> と <code>s.v[j]</code> は同じ節点を指します。出力は約 3.333 V です。<code>dc</code> は解析指令にかかわらず直流動作点を計算します。ネットリストの指令に従って CSV を得るには <code>k.simulate(deck, 0.001)?</code> または<a href="./#netlist">文字列から直接実行する run_netlist</a> を使ってください。</p>
 </section></article></main>
 <footer><a href="./">← kairo ガイド</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a></footer>
 </body></html>
