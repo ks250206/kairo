@@ -14,7 +14,7 @@
 <a href="#measure">測定</a><a href="#params">回路</a><a href="#solver">解法</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
 </nav></header>
 <main id="top">
-<div class="intro"><small>MEASUREMENTS　 /　 KAIRO v0.7.0</small>
+<div class="intro"><small>MEASUREMENTS　 /　 KAIRO v0.8.0 開発版</small>
 <h1>SPICE で遅延・電力・利得を測る</h1>
 <p>入力が 0.5 V に達してから、出力が同じ電圧になるまで何秒かかるでしょうか。<br>1 kΩ と 1 µF の RC フィルタで、測定のしきい値を変えてみましょう。</p></div>
 <section class="scope" aria-label="RC フィルタの遅延測定">
@@ -116,7 +116,8 @@ Rl load 0 1k
 <p>過渡解析で <code>.options method=gear</code> を指定すると、コンデンサ電圧、コイル電流、半導体の蓄積電荷に過去 2 点を使う BDF2 を適用します。初回やパルスの折れ点直後は後退オイラー法で始めます。指定を省略した場合は全区間で後退オイラー法です。</p>
 <p>局所誤差に応じて内部刻みを調整します。反復が失敗したときは刻みを 1/4 に縮めて最大 10 回再試行します。内部精度は <code>--rtol</code>、CSV の間隔は <code>.tran</code> の最初の値で指定します。</p>
 <h3>直流動作点が収束しないとき</h3>
-<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/continuation.cir">continuation.cir</a> の負荷は電流が電圧の 2 乗に比例し、初期値 0 V で傾きが 0 になります。直接の反復に失敗すると、各節点に一時的な接地コンダクタンスを加え、独立源を定格の 0% から 5% ずつ増やします。その後コンダクタンスを段階的にゼロまで下げ、元の回路で解が得られることを確認します。この例では 1 V に収束します。</p>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/continuation.cir">continuation.cir</a> の負荷は電流が電圧の 2 乗に比例し、初期値 0 V で傾きが 0 になります。直接の反復に失敗すると、各節点に一時的な接地コンダクタンスを加え、独立源を定格の 0% から段階的に増やします。収束すると次の増分を広げ、失敗すると半分にして再試行します。その後コンダクタンスを段階的にゼロまで下げ、元の回路で解が得られることを確認します。この例では 1 V に収束します。</p>
+<p>反復が振動するときは更新幅を抑えます。<code>check DC return path</code> は接地への直流経路、<code>parallel ideal sources</code> は並列接続した理想電圧源を確認してください。反復上限に達した場合は表示された素子の周辺と初期推定値 <code>.nodeset</code> を確認してください。</p>
 <h3>疎行列 LU 分解</h3>
 <p>非接地節点数と部品数と BJT 数の和が直流・過渡の未知数です。交流では実部と虚部でその 2 倍になります。実数の未知数が 64 個未満なら密行列、64 個以上なら非ゼロ要素を集めて Shiki 標準の std.sparse.solve で解きます。テストでは直列抵抗 500 本の中点電圧を直流と交流の両方で確認しています。</p>
 <h3>ngspice との比較</h3>

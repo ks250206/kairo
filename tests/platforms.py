@@ -26,4 +26,8 @@ with tempfile.TemporaryDirectory(prefix="kairo test ") as tmp:
     assert len(json.loads(run("--format", "json", "circuits/advanced/transport.cir"))["rows"]) == 34
     assert len(list(csv.DictReader(io.StringIO(run("circuits/advanced/line.cir"))))) == 201
     assert "V(out)" in run("circuits/advanced/feedback.cir")
+    trace = list(csv.DictReader(io.StringIO(run("circuits/advanced/choke.cir"))))
+    assert math.isclose(float(trace[-1]["I(l1)"]), 4.59321205, rel_tol=1e-6)
+    recovery = list(csv.DictReader(io.StringIO(run("circuits/advanced/recovery.cir"))))
+    assert float(recovery[24]["I(d1)"]) < -0.015
     print("Verified", archive, "on", sys.platform)

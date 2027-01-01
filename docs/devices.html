@@ -15,7 +15,7 @@
 </nav></header>
 <main id="top">
 
-<div class="intro"><small>DEVICE MODELS　 /　 KAIRO v0.7.0</small>
+<div class="intro"><small>DEVICE MODELS　 /　 KAIRO v0.8.0 開発版</small>
 <h1>トランジスタとサブ回路</h1>
 <p>NMOS と PMOS を 1 個ずつ使ってインバータを作り、2 段つないでみましょう。<br>入力を 0 V から 3.3 V まで上げると、1 段目の電圧は下がり、2 段目は上がります。</p></div>
 <section class="scope" aria-label="CMOS バッファの直流伝達特性">
@@ -85,7 +85,11 @@ Cl out 0 10n
 <h3>長チャネル MOS のモデル</h3>
 <pre><code>.model mod2 NMOS(LEVEL=2 VTO=0.65 KP=100u GAMMA=0.45 PHI=0.7 LAMBDA=0.02)
 .model mod3 NMOS(LEVEL=3 VTO=0.65 KP=100u GAMMA=0.45 PHI=0.7 THETA=0.15)</code></pre>
-<p>Level 2 ではチャネルに沿った空乏電荷を積分し、飽和点までの電流を求めます。長さ変調は 1/(1 − LAMBDA × |Vds|) で、分母がゼロに近い条件ではエラーになります。Level 3 では基板効果と THETA による移動度低下を計算します。有効長は L − 2 LD、RD と RS は直列抵抗です。短チャネル補正・速度飽和・サブスレッショルド・BSIM4 には外部エンジンを使ってください。</p>
+<p>Level 2 ではチャネルに沿った空乏電荷を積分し、飽和点までの電流を求めます。長さ変調は 1/(1 − LAMBDA × |Vds|) で、分母がゼロに近い条件ではエラーになります。Level 3 では基板効果と THETA による移動度低下を計算します。有効長は L − 2 LD、RD と RS は直列抵抗です。短チャネル補正や BSIM4 が必要な場合は外部エンジンを使ってください。</p>
+<h3 id="velocity">速度飽和と弱反転</h3>
+<pre><code>.model nch NMOS(LEVEL=3 VTO=0.65 KP=100u THETA=0.12 VMAX=1e5 U0=600 NFACTOR=1.4)</code></pre>
+<p>VMAX は飽和速度（m/s）、U0 は低電界移動度（cm²/V·s、既定値 600）です。<a href="https://github.com/ks250206/kairo/blob/main/circuits/advanced/velocity.cir">速度飽和の例</a>では VMAX と有効長の積を SI 単位の移動度で割った特性電圧を使います。Shiki では Level 3 の部品に <code>mos_transport(part, critical_voltage, nfactor)</code> を適用します。</p>
+<p><a href="https://github.com/ks250206/kairo/blob/main/circuits/advanced/subthreshold.cir">弱反転の例</a>の NFACTOR は kairo 独自の近似です。しきい値近傍のオーバードライブ電圧を滑らかにし、弱反転で電流が指数的に変化します。省略すると従来のカットオフ特性が保たれます。</p>
 <h3>BJT の電流と電荷</h3>
 <p>高注入時にはベース電荷が増え、コレクタ電流の増加が緩やかになります。例えば BF が 100、IKF が 1 mA で逆方向電流・アーリー効果・再結合電流を無視すると、ベース電流 20 µA でコレクタ電流は約 1 mA、直流電流増幅率は約 50 です。</p>
 <table><thead><tr><th>パラメータ</th><th>役割</th></tr></thead><tbody>

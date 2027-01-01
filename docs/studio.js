@@ -18,7 +18,54 @@ const signs = {
 let parts, wires, selected, start, drag, past = [], future = [], mode = 'diagram', worker, timer, csv, result;
 const part = (id,x,y,angle,value) => ({id,x,y,angle,value});
 let probing=false;
-let sheets=[], current=0;
+let sheets=[], current=0, clipboard=null;
+const groupIds=new Set();
+const pinsOf=s=>s.parts.filter(p=>p.id.startsWith('P')).sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
+const pinName=p=>'pin_'+p.value.toLowerCase();
+const cell=(p,list=sheets)=>list.find(s=>s.name===p.value);
+const chosen=()=>parts.filter(p=>groupIds.has(p.id)||p.id===selected);
+function instances() {
+  const paths=[];
+  let count=0;
+  function visit(s,path){
+    if(++count>4096)return;
+    if(s===sheets[current]){paths.push(path.join('.'));return;}
+    for(const p of s.parts)if(p.id.startsWith('X'))visit(cell(p),[...path,p.id]);
+  }
+  visit(sheets[0],[]);
+  return paths;
+}
+$('addPin').onclick=()=>{
+  const pins=pinsOf(sheets[current]);
+  const name=prompt('端子名を入力してください。','P'+(pins.length+1))?.trim().toUpperCase();
+  if(!name)return;
+  if(!/^[A-Z][A-Z0-9_]{0,15}$/.test(name)||pins.some(p=>p.value.toUpperCase()===name)){
+    fail('未使用の端子名を英字で始まる英数字と _ で入力してください（16文字以内）。');return;
+  }
+  remember(); groupIds.clear();
+  selected='P'+(pins.length+1);
+  const right=pins.length%2;
+  parts.push(part(selected,right?500:100,100+70*Math.floor(pins.length/2),right?180:0,name));
+  fit(); update();
+};
+// Keep the wires on every instance aligned with the remaining ports.
+function removePin(id) {
+  const slot=Number(id.slice(1))-1;
+  for(const s of sheets){
+    const refs=s.parts.filter(p=>p.id[0]==='X'&&p.value===sheets[current].name);
+    for(const x of refs){
+      s.wires=s.wires.filter(w=>!w.includes(x.id+':'+slot)).map(w=>w.map(k=>{
+        const [ref,i]=k.split(':');
+        return ref===x.id && +i>slot?ref+':'+(+i-1):k;
+      }));
+    }
+  }
+  for(const p of pinsOf(sheets[current]))if(+p.id.slice(1)>slot+1){
+    const next='P'+(+p.id.slice(1)-1);
+    wires=wires.map(w=>w.map(k=>k===p.id+':0'?next+':0':k));
+    p.id=next;
+  }
+}
 function rcSheet(name) {
   return {name,selected:'R1',parts:[part('P1',100,100,0,'IN'),part('P2',500,100,180,'OUT'),
     part('R1',240,100,0,'1k'),part('C1',400,160,90,'1u'),part('G1',400,260,0,'0')],
@@ -28,9 +75,10 @@ function syncSheet() {
   Object.assign(sheets[current],{parts,wires,selected});
 }
 function editSheet(index) {
+  groupIds.clear();
   current=index;
   ({parts,wires,selected}=sheets[index]);
-  start=drag=null;
+  start=drag=null; fit();
   setProbe(false);
   update();
 }
@@ -70,19 +118,21 @@ $('deleteSheet').onclick=()=>{
 };
 
 const pinNames={M:['D','G','S'],Q:['C','B','E'],A:['+','−','OUT']};
-const offsets={P:[[0,0]],M:[[0,-60],[-60,0],[0,60]],Q:[[0,-60],[-60,0],[0,60]],A:[[-60,-20],[-60,20],[60,0]],G:[[0,0]]};
+const offsets={J:[[0,0]],P:[[0,0]],M:[[0,-60],[-60,0],[0,60]],Q:[[0,-60],[-60,0],[0,60]],A:[[-60,-20],[-60,20],[60,0]],G:[[0,0]]};
 const modelCards={nmos:'NMOS(VTO=1 KP=5m LAMBDA=0.01)',pmos:'PMOS(VTO=-1 KP=2m LAMBDA=0.01)',npn:'NPN(IS=1e-15 BF=120 VAF=100)',pnp:'PNP(IS=1e-15 BF=80 VAF=80)'};
 function example(which) {
+  groupIds.clear(); clipboard=null;
   stop();
   setProbe(false);
   parts = [part('V1',130,168,90,'5'),part('R1',300,108,0,'1k'),
     part('C1',470,168,90,'1u'),part('G1',300,264,0,'0')];
   if (which==='divider') parts[2] = part('R2',470,168,90,'2k');
+  if (which==='sine') parts[0].value='SIN(0 1 1k)';
   if (which==='rc') parts[0].value = 'PULSE(0 5 100u 20u 20u 6m 10m)';
   if (['noise','filter'].includes(which)) parts[0].value = 'AC 1';
   const last = parts[2].id;
   wires = [['V1:0','R1:0'],['R1:1',last+':0'],['V1:1','G1:0'],[last+':1','G1:0']];
-  $('analysis').value = {rc:'.tran 25u 5m',divider:'.op',filter:'.ac dec 24 1 100k',noise:'.noise V(out) V1 dec 20 1 100k'}[which] || '.op';
+  $('analysis').value = {sine:'.tran 10u 5m',rc:'.tran 25u 5m',divider:'.op',filter:'.ac dec 24 1 100k',noise:'.noise V(out) V1 dec 20 1 100k'}[which] || '.op';
   selected='R1'; start=null; past=[];future=[];
   if (which==='mos'||which==='bjt') {
     const mos=which==='mos', q=mos?'M1':'Q1';
@@ -110,7 +160,7 @@ function example(which) {
     $('analysis').value='.ac dec 20 1 10k';
     selected='X1';
   }
-  syncSheet();
+  syncSheet(); fit();
   tab('diagram');
   if(which==='line'){
     tab('code');
@@ -122,7 +172,12 @@ function example(which) {
   }
 }
 const active = () => parts.find(p => p.id===selected);
-const tips=p=>offsets[p.id[0]]||[[-60,0],[60,0]];
+function tips(p,list=sheets){
+  if(p.id[0]!=='X')return offsets[p.id[0]]||[[-60,0],[60,0]];
+  const pins=pinsOf(cell(p,list));
+  const middle=(Math.ceil(pins.length/2)-1)/2;
+  return pins.map((_,i)=>[i%2?60:-60,40*(Math.floor(i/2)-middle)]);
+}
 const ports=p=>tips(p).map((_,i)=>p.id+':'+i);
 function pin(key) {
   const [id,i] = key.split(':');
@@ -152,24 +207,28 @@ function stale() {
   $('status').textContent = '変更があります。再解析してください。';
   $('csv').disabled=true;
 }
-function validateSheet(obj,root) {
+function validateSheet(obj,root,list) {
+  if(typeof (obj.params??'')!=='string')throw Error('パラメータが不正です。');
   if(!/^[a-z][a-z0-9_]{0,23}$/.test(obj.name)||obj.name==='studio_op'||!Array.isArray(obj.parts))throw Error('回路名が不正です。');
   const ids = new Set();
   for (const p of obj.parts) {
-    if (!/^[RCLDIGVMQAXP]\d+$/.test(p.id) || ids.has(p.id) || typeof p.value!=='string' ||
+    if (!/^[RCLDIGVMQAXPJ]\d+$/.test(p.id) || ids.has(p.id) || typeof p.value!=='string' ||
       !Number.isFinite(p.x) || !Number.isFinite(p.y) || ![0,90,180,270].includes(p.angle)) throw Error('部品データが不正です');
     if ((p.id[0]==='M'&&!['nmos','pmos'].includes(p.value)) || (p.id[0]==='Q'&&!['npn','pnp'].includes(p.value))) throw Error('モデル指定を確認してください。');
-    if(p.id.startsWith('P')&&(root||!['P1','P2'].includes(p.id)))throw Error('ポートの指定が不正です。');
+    if(typeof (p.params??'')!=='string'||(p.id[0]==='X'&&!cell(p,list)))throw Error('サブ回路の指定が不正です。');
+    if(p.id.startsWith('P')&&(root||!/^[a-z][a-z0-9_]{0,15}$/i.test(p.value)))throw Error('ポートの指定が不正です。');
     ids.add(p.id);
   }
-  if(!root&&(!ids.has('P1')||!ids.has('P2')))throw Error('入出力ポートが必要です。');
-  const keys = new Set(obj.parts.flatMap(ports));
+  const pins=pinsOf(obj);
+  if(!root&&(!pins.length||pins.some((p,i)=>p.id!=='P'+(i+1))||new Set(pins.map(pinName)).size!==pins.length))throw Error('端子の指定を確認してください。');
+  const keys=new Set(obj.parts.flatMap(p=>tips(p,list).map((_,i)=>p.id+':'+i)));
   if (!Array.isArray(obj.wires) || obj.wires.some(w=>!Array.isArray(w) || w.length!==2 || w.some(k=>!keys.has(k)))) throw Error('配線データが不正です');
-  return {name:obj.name,parts:obj.parts,wires:obj.wires,selected:obj.selected};
+  return {name:obj.name,params:obj.params||'',parts:obj.parts,wires:obj.wires,selected:obj.selected};
 }
 function restore(raw) {
   const obj=JSON.parse(raw);
-  const next=[validateSheet({...obj,name:'main'},true),...(obj.subcircuits||[]).map(s=>validateSheet(s,false))];
+  const list=[{...obj,name:'main'},...(obj.subcircuits||[])];
+  const next=list.map((s,i)=>validateSheet(s,i===0,list));
   if(new Set(next.map(s=>s.name)).size!==next.length)throw Error('サブ回路名が重複しています。');
   for(const sheet of next)for(const p of sheet.parts)if(p.id.startsWith('X')){
     if(p.value==='main'||reaches(next,p.value,sheet.name))throw Error('サブ回路の循環参照です。');
@@ -179,7 +238,13 @@ function restore(raw) {
   editSheet(Number.isInteger(obj.current)&&sheets[obj.current]?obj.current:0);
   tab('diagram'); stale();
 }
-function sheetLines({parts,wires,name},terminals,used) {
+function parameters(obj){
+  const text=(obj.params||'').trim();
+  if(text && !text.split(/\s+/).every(t=>/^[a-z_]\w*=.+$/i.test(t)))throw Error((obj.id||obj.name)+' のパラメータを r=1k c=1u の形式で指定してください。');
+  return text;
+}
+function sheetLines(sheet,terminals,used) {
+  const {parts,wires,name}=sheet;
   const group = new Map(parts.flatMap(ports).map(k=>[k,k]));
   for (const [a,b] of wires) {
     const from=group.get(a), to=group.get(b);
@@ -190,15 +255,17 @@ function sheetLines({parts,wires,name},terminals,used) {
   const lines=[];
   let n=0;
   if(name!=='main'){
-    lines.push('.subckt '+name+' pin_in pin_out');
-    for(const [port,label] of [['P1:0','pin_in'],['P2:0','pin_out']]){
+    const pins=pinsOf(sheet), params=parameters(sheet);
+    lines.push('.subckt '+name+' '+pins.map(pinName).join(' ')+(params?' params: '+params:''));
+    for(const p of pins){
+      const port=p.id+':0',label=pinName(p);
       const key=group.get(port);
       if(names.has(key))throw Error(name+' の入出力ポートを互いに、または接地に直接つなぐことはできません。');
       names.set(key,label);
     }
   }
   for (const p of parts) {
-    if ('GP'.includes(p.id[0])) continue;
+    if ('GPJ'.includes(p.id[0])) continue;
     const nodes=ports(p).map(k=>{
       const id=group.get(k);
       if (!names.has(id)) names.set(id,['in','out'][n++] || 'n'+n);
@@ -211,17 +278,37 @@ function sheetLines({parts,wires,name},terminals,used) {
       lines.push([p.id,...nodes,'studio_'+p.value].join(' '));
     } else if (p.id[0]==='A') {
       lines.push(['X'+p.id,...nodes,'studio_op','gain='+p.value].join(' '));
-    } else lines.push([p.id,...nodes,p.value].join(' '));
+    } else {
+      const params=p.id[0]==='X'?parameters(p):'';
+      lines.push([p.id,...nodes,p.value].join(' ')+(params?' '+params:''));
+    }
   }
+  for(const [k,id] of group)if(names.has(id))terminals.set(k,names.get(id));
   if(name!=='main')lines.push('.ends '+name);
   return lines;
 }
-function netlist(terminals=new Map()) {
+function netlist(terminals) {
   syncSheet();
   const used=new Set();
   const lines=['* kairo Studio'];
   const all=sheets.filter(s=>reaches(sheets,'main',s.name));
-  for(const s of all)lines.push(...sheetLines(s,s===sheets[0]?terminals:new Map(),used));
+  const maps=new Map();
+  for(const s of all){
+    const local=new Map();
+    maps.set(s,local);
+    lines.push(...sheetLines(s,local,used));
+  }
+  if(terminals){
+    let parent=sheets[0], nodes=maps.get(parent), prefix='';
+    for(const id of $('instance').value.split('.').filter(Boolean)){
+      const child=cell(parent.parts.find(p=>p.id===id));
+      const external=new Map(pinsOf(child).map((p,i)=>[pinName(p),nodes.get(id+':'+i)]));
+      prefix+=id+'.';
+      nodes=new Map([...maps.get(child)].map(([k,n])=>[k,external.get(n)??(n==='0'?n:prefix+n)]));
+      parent=child;
+    }
+    nodes.forEach((v,k)=>terminals.set(k,v));
+  }
   const parts=all.flatMap(s=>s.parts);
   for(const model of used) lines.push('.model studio_'+model+' '+modelCards[model]);
   if (parts.some(p=>p.id[0]==='A')) lines.push('.subckt studio_op plus minus out params: gain=100k',
@@ -233,7 +320,14 @@ function props() {
   syncSheet();
   const targets=available();
   $('sheet').replaceChildren(...sheets.map((s,i)=>new Option(i?'↳ '+s.name:'トップ回路',i,false,current===i)));
-  $('pick').disabled=current!==0;
+  const paths=instances(), path=$('instance').value;
+  $('instance').replaceChildren(...paths.map(n=>new Option(n,n,false,n===path)));
+  $('instance').hidden=!current||!paths.length;
+  $('pick').disabled=!paths.length;
+  $('definition').hidden=$('addPin').hidden=!current;
+  $('defaults').value=sheets[current].params||'';
+  $('copy').disabled=!chosen().some(p=>p.id[0]!=='P');
+  $('paste').disabled=!clipboard||clipboard.parts.some(p=>p.id[0]==='X'&&!targets.includes(p.value));
   $('deleteSheet').hidden=current===0;
   $('deleteSheet').disabled=sheets.some(s=>s.parts.some(p=>p.id[0]==='X'&&p.value===sheets[current].name));
   $('deleteSheet').title=$('deleteSheet').disabled?'参照している X 部品を先に削除してください。':'';
@@ -242,7 +336,9 @@ function props() {
   $('undo').disabled=!past.length;
   $('redo').disabled=!future.length;
   const p=active();
-  $('id').textContent = p?.id || (typeof selected==='number'?'配線':'—');
+  $('override').hidden=p?.id[0]!=='X';
+  $('params').value=p?.params||'';
+  $('id').textContent = groupIds.size>1?groupIds.size+' 個':p?.id || (typeof selected==='number'?'配線':'—');
   const kind=p?.id[0], options=kind==='M'?['nmos','pmos']:kind==='Q'?['npn','pnp']:kind==='X'?targets:[];
   $('openSheet').hidden=kind!=='X';
   $('polarity').hidden=!options.length;
@@ -250,15 +346,15 @@ function props() {
   $('polarity').replaceChildren(...options.map(k=>new Option(k.toUpperCase(),k,false,k===p.value)));
   $('value').value=p?.value||'';
   $('value').setAttribute('aria-label',kind==='A'?'開ループ利得':'部品値');
-  $('value').disabled=$('rotate').disabled=!p || 'GP'.includes(kind);
-  $('remove').disabled=kind==='P'||(!p && typeof selected!=='number');
-  $('tip').textContent=probing?'端子を押すと電圧、部品を押すと電流を選びます。':start?'接続先の端子を選択してください。背景を押すと解除します。':kind==='X'?'端子の IN が入力、OUT が出力です。「内部を編集」で共有する定義を変更できます。':current?'IN・OUT と接地を使います。解析はトップ回路全体に対して実行します。':kind==='M'?'端子は D・G・S。バルクはソースに接続されます。':kind==='Q'?'端子は C・B・E。矢印はエミッタ側です。':kind==='A'?'数値は開ループ利得です。支配極 10 Hz、出力抵抗 50 Ω。':'部品をドラッグで移動。丸い端子を2つ選ぶと配線できます。';
+  $('value').disabled=$('rotate').disabled=!p || 'GPJ'.includes(kind);
+  $('remove').disabled=(kind==='P'&&pinsOf(sheets[current]).length<=1)||(!p && typeof selected!=='number');
+  $('tip').textContent=probing?'端子を押すと電圧、部品を押すと電流を選びます。':start?'接続先の端子か、分岐させる配線を選択してください。':kind==='X'?'「内部を編集」で定義を変更できます。個別の値で既定値を上書きできます。':current?'既定値に r=1k と入力し、部品値に {r} を指定できます。解析はトップ回路全体に対して実行します。':kind==='M'?'端子は D・G・S。バルクはソースに接続されます。':kind==='Q'?'端子は C・B・E。矢印はエミッタ側です。':kind==='A'?'数値は開ループ利得です。支配極 10 Hz、出力抵抗 50 Ω。':'端子同士を選んで配線。Shift＋クリックで複数選択。背景をドラッグで移動。';
 }
 // Rank orthogonal routes by crossings with component bodies, length and bends.
 function route(a,b,x,y,u,v) {
   const from=[x,y], to=[u,v];
   const choices=[[from,[x,v],to],[from,[u,y],to]];
-  const boxes=parts.filter(p=>!'GP'.includes(p.id[0])).map(p=>{
+  const boxes=parts.filter(p=>!'GPJ'.includes(p.id[0])).map(p=>{
     const [w,h]=pinNames[p.id[0]]?[40,42]:p.angle%180?[24,38]:[38,24];
     return [p.x-w,p.x+w,p.y-h,p.y+h];
   });
@@ -294,13 +390,18 @@ function draw() {
   });
   const symbols=parts.map(p=>{
     const kind=p.id[0], vertical=pinNames[kind]?p.angle%180===0:p.angle%180!==0;
+    if(kind==='J')return '';
     let path=signs[kind];
+    if(kind==='X'){
+      const pins=tips(p), h=29+Math.abs(pins[0][1]);
+      path='M-45 '+(-h)+'H45V'+h+'H-45Z'+pins.map(([x,y])=>'M'+x+' '+y+'H'+(x*.75)).join('');
+    }
     if(kind==='R' && $('standard').value==='iec')path='M-60 0H-32V-12H32V12H-32V0M32 0H60';
     if(kind==='Q') path+=p.value==='pnp'?'M-12 16L-3 18M-12 16L-11 25':'M-3 26L-12 24M-3 26L-4 17';
     if(kind==='M') path+=p.value==='pmos'?'M-1 0L-6 -4M-1 0L-6 4':'M-9 0L-4 -4M-9 0L-4 4';
-    const mark=selected===p.id;
+    const mark=selected===p.id||groupIds.has(p.id);
     const short=p.value.split('(')[0].slice(0,11);
-    const label=kind==='G'?'':kind==='P'?'<text y="-23" text-anchor="middle">'+(p.id==='P1'?'IN':'OUT')+'</text>':kind==='X'?'<text text-anchor="middle" y="-4">'+p.id+'<tspan x="0" dy="19">'+esc(p.value.slice(0,8))+'</tspan></text>':kind==='A'?'<text text-anchor="middle" y="-48">'+p.id+' · '+esc(short)+'</text>': '<text x="'+(vertical?34:0)+'" y="'+(vertical?-5:-28)+'" text-anchor="'+(vertical?'start':'middle')+'">'+p.id+'<tspan x="'+(vertical?34:0)+'" dy="'+(vertical?21:66)+'" style="fill:#52716b">'+esc(short)+'</tspan></text>';
+    const label=kind==='G'?'':kind==='P'?'<text y="-23" text-anchor="middle">'+esc(p.value)+'</text>':kind==='X'?'<text text-anchor="middle" y="-4">'+p.id+'<tspan x="0" dy="19">'+esc(p.value.slice(0,8))+'</tspan></text>':kind==='A'?'<text text-anchor="middle" y="-48">'+p.id+' · '+esc(short)+'</text>': '<text x="'+(vertical?34:0)+'" y="'+(vertical?-5:-28)+'" text-anchor="'+(vertical?'start':'middle')+'">'+p.id+'<tspan x="'+(vertical?34:0)+'" dy="'+(vertical?21:66)+'" style="fill:#52716b">'+esc(short)+'</tspan></text>';
     return '<g data-id="'+p.id+'" transform="translate('+p.x+' '+p.y+')"><g transform="rotate('+p.angle+')">'+
       '<rect x="-49" y="-25" width="98" height="50" rx="8" fill="'+(mark?'#d9f2e8':'transparent')+'" stroke="'+(mark?'#4f9c82':'none')+'"/>'+
       '<g stroke="#163b38" stroke-width="3" fill="none" stroke-linejoin="round">'+
@@ -310,16 +411,16 @@ function draw() {
     const [x,y]=pin(k);
     const [id,idx]=k.split(':');
     const p=parts.find(p=>p.id===id);
-    const hint=id.startsWith('X')?['IN','OUT'][idx]:id.startsWith('A')?null:pinNames[id[0]]?.[idx];
+    const hint=id.startsWith('X')?esc(pinsOf(cell(p))[idx].value):id.startsWith('A')?null:pinNames[id[0]]?.[idx];
     const dx=Math.sign(x-p.x),dy=Math.sign(y-p.y);
     if(id.startsWith('X')&&hint) {
-      return '<text text-anchor="middle" x="'+(x+21*Math.abs(dy))+'" y="'+(y-16*Math.abs(dx)+5*Math.abs(dy))+'">'+hint+'</text>'+terminal(k,x,y);
+      return '<text text-anchor="middle" x="'+(x+(p.angle%180?23:0))+'" y="'+(y+(p.angle%180?5:-13))+'">'+hint+'</text>'+terminal(k,x,y);
     }
     const name=hint?'<text text-anchor="middle" x="'+(x-17*dx+17*Math.abs(dy))+'" y="'+(y-17*dy+4*Math.abs(dy)-13*Math.abs(dx))+'">'+hint+'</text>':'';
     return name+terminal(k,x,y);
   });
   function terminal(k,x,y) {
-    return '<g data-port="'+k+'"><circle cx="'+x+'" cy="'+y+'" r="13" fill="transparent"/><circle cx="'+x+'" cy="'+y+'" r="6" stroke="#007464" stroke-width="2.5" fill="'+(k===start?'#f9b344':'white')+'"/></g>';
+    return '<g data-port="'+k+'"><circle cx="'+x+'" cy="'+y+'" r="13" fill="transparent"/><circle cx="'+x+'" cy="'+y+'" r="6" stroke="#007464" stroke-width="2.5" fill="'+(k===start?'#f9b344':k[0]==='J'?'#007464':'white')+'"/></g>';
   }
   $('board').innerHTML='<g fill="none">'+paths.join('')+'</g>'+symbols.join('')+terminals.join('');
 }
@@ -342,33 +443,98 @@ $('code').onclick=()=>{if (mode!=='code') tab('code');};
 $('example').onchange=e=>{if(e.target.value){example(e.target.value); e.target.value=''; run();}};
 $('add').onclick=()=>{
   remember();
+  groupIds.clear();
   const type=$('type').value;
   let i=1;
   while(parts.some(p=>p.id===type+i)) i++;
   selected=type+i;
   const slots=[ [200,200],[380,200],[200,70],[390,70],[90,250],[510,250],[300,170] ];
   const [x,y]=slots.find(([x,y])=>parts.every(p=>Math.hypot(p.x-x,p.y-y)>65))||[300,170];
-  parts.push(part(selected,x,y,0,type==='X'?available()[0]:defaults[type]));
+  const v=board.viewBox.baseVal;
+  const visible=x>v.x && x<v.x+v.width && y>v.y && y<v.y+v.height;
+  parts.push(part(selected,visible?x:v.x+v.width/2,visible?y:v.y+v.height/2,0,type==='X'?available()[0]:defaults[type]));
   start=null; update();
 };
-$('clear').onclick=()=>{remember(); parts=parts.filter(p=>p.id.startsWith('P')); wires=[]; selected=start=null; update();};
+$('clear').onclick=()=>{remember(); groupIds.clear(); parts=parts.filter(p=>p.id.startsWith('P')); wires=[]; selected=start=null; update();};
 $('undo').onclick=()=>{if(past.length){future.push(snapshot());restore(past.pop());}};
 $('redo').onclick=()=>{if(future.length){past.push(snapshot());restore(future.pop());}};
 document.addEventListener('keydown',event=>{
   if(mode!=='diagram'||event.target.matches('input,textarea,select')||!(event.ctrlKey||event.metaKey))return;
   const key=event.key.toLowerCase();
+  if((key==='c'||key==='v')&&!window.getSelection().toString()){
+    event.preventDefault();$(key==='c'?'copy':'paste').click();
+  }
   if(key==='z'||key==='y'){event.preventDefault();$(key==='y'||event.shiftKey?'redo':'undo').click();}
 });
-$('polarity').onchange=()=>{remember();active().value=$('polarity').value;update();};
+$('polarity').onchange=()=>{
+  remember();
+  const p=active();
+  p.value=$('polarity').value;
+  if(p.id[0]==='X'){
+    const valid=ports(p);
+    wires=wires.filter(w=>w.every(k=>!k.startsWith(p.id+':')||valid.includes(k)));
+    p.params='';
+  }
+  update();
+};
+for(const id of ['defaults','params']){
+  $(id).onfocus=()=>{changed=false;};
+  $(id).oninput=()=>{
+    if(!changed){remember();changed=true;}
+    (id==='params'?active():sheets[current]).params=$(id).value;
+    stale();$('undo').disabled=false;$('redo').disabled=true;
+  };
+}
 $('rotate').onclick=()=>{remember(); active().angle=(active().angle+90)%360; update();};
 $('remove').onclick=()=>{
+  const pin=active()?.id[0]==='P';
+  if(pin&&!confirm('この端子と、各インスタンスで端子につながる配線を削除しますか？'))return;
   remember();
   if (typeof selected==='number') wires.splice(selected,1);
   else {
-    parts=parts.filter(p=>p.id!==selected);
-    wires=wires.filter(w=>!w.some(k=>k.split(':')[0]===selected));
+    const ids=new Set(chosen().map(p=>p.id));
+    parts=parts.filter(p=>!ids.has(p.id));
+    wires=wires.filter(w=>!w.some(k=>ids.has(k.split(':')[0])));
+    if(pin){syncSheet();removePin(selected);}
   }
-  selected=start=null; update();
+  groupIds.clear(); selected=start=null; update();
+};
+$('multi').onclick=()=>{
+  const on=$('multi').getAttribute('aria-pressed')!=='true';
+  $('multi').setAttribute('aria-pressed',on);
+  if(!on){groupIds.clear();update();}
+};
+const nextId=kind=>{
+  let i=1;
+  while(parts.some(p=>p.id===kind+i))i++;
+  return kind+i;
+};
+$('copy').onclick=()=>{
+  const items=chosen().filter(p=>p.id[0]!=='P');
+  const ids=new Set(items.map(p=>p.id));
+  // Copy intermediate junctions when their entire branch is selected.
+  for(const p of parts.filter(p=>p.id[0]==='J')){
+    const peers=wires.filter(w=>w.includes(p.id+':0')).flat().filter(k=>k!==p.id+':0');
+    if(peers.length&&peers.every(k=>ids.has(k.split(':')[0]))){items.push(p);ids.add(p.id);}
+  }
+  clipboard=structuredClone({parts:items,wires:wires.filter(w=>w.every(k=>ids.has(k.split(':')[0])))});
+  props();
+};
+$('paste').onclick=()=>{
+  remember();groupIds.clear();
+  const ids=new Map();
+  let delta=40;
+  while(clipboard.parts.some(p=>parts.some(q=>p.x+delta===q.x && p.y+delta===q.y)))delta+=40;
+  for(const p of clipboard.parts){
+    selected=nextId(p.id[0]);ids.set(p.id,selected);
+    groupIds.add(selected);
+    parts.push({...p,id:selected,x:p.x+delta,y:p.y+delta});
+  }
+  for(const w of clipboard.wires)wires.push(w.map(k=>{
+    const [id,i]=k.split(':');return ids.get(id)+':'+i;
+  }));
+  selected=[...groupIds].find(id=>id[0]!=='J');
+  fit();update();
 };
 let changed=false;
 $('value').onfocus=$('analysis').onfocus=()=>{changed=false;};
@@ -377,12 +543,56 @@ $('analysis').onbeforeinput=()=>{if(!changed){remember();changed=true;$('undo').
 $('analysis').oninput=$('deck').oninput=$('wave').onchange=stale;
 const board=$('board');
 const position=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(board.getScreenCTM().inverse());
+function viewport(x,y,w){
+  const h=w*336/600;
+  board.setAttribute('viewBox',[x,y,w,h].join(' '));
+  board.style.backgroundSize=(1000/w)+'% '+(1000/h)+'%';
+  board.style.backgroundPosition=((5-x%10)/(w-10)*100)+'% '+((5-y%10)/(h-10)*100)+'%';
+}
+function fit(){
+  let l=0,t=0,r=600,b=336;
+  for(const p of parts){
+    const pad=p.id[0]==='X'?75+Math.abs(tips(p)[0][1]):72;
+    l=Math.min(l,p.x-pad);r=Math.max(r,p.x+pad);
+    t=Math.min(t,p.y-pad);b=Math.max(b,p.y+pad);
+  }
+  const width=Math.max(r-l,(b-t)*600/336);
+  viewport((r+l-width)/2,(t+b-width*336/600)/2,width);
+}
+function zoom(factor,point){
+  const v=board.viewBox.baseVal;
+  const x=point?.x??v.x+v.width/2,y=point?.y??v.y+v.height/2;
+  const w=Math.max(100,Math.min(50000,v.width*factor));
+  viewport(x+(v.x-x)*w/v.width,y+(v.y-y)*w/v.width,w);
+}
+$('larger').onclick=()=>zoom(.8);
+$('smaller').onclick=()=>zoom(1.25);
+$('fit').onclick=fit;
+board.onwheel=e=>{e.preventDefault();zoom(e.deltaY<0?.9:1/.9,position(e));};
+function branch(e,index){
+  const [a,b]=wires[index],from=start;
+  if(from===a||from===b)return;
+  const {x,y}=position(e);
+  let best=Infinity,point;
+  const path=e.target.getAttribute('d').slice(1).split('L').map(s=>s.split(' ').map(Number));
+  for(let i=1;i<path.length;i++){
+    const [l,t]=path[i-1],[r,bottom]=path[i];
+    const clamp=(x,a,b)=>Math.max(Math.min(a,b),Math.min(Math.max(a,b),Math.round(x)));
+    const u=clamp(x,l,r),v=clamp(y,t,bottom),distance=Math.hypot(u-x,v-y);
+    if(distance<best){best=distance;point=[u,v];}
+  }
+  remember();
+  const id=nextId('J'),j=id+':0';
+  parts.push(part(id,...point,0,''));
+  wires.splice(index,1,[a,j],[j,b],[from,j]);
+}
 board.onpointerdown=e=>{
   const key=e.target.closest('[data-port]')?.dataset.port;
   if(probing) {
     const id=e.target.closest('[data-id]')?.dataset.id;
     const map=new Map(); netlist(map);
-    const label=key?'V('+map.get(key)+')':id?.startsWith('A')?'I(x'+id+'.rout)':'I('+id+')';
+    const prefix=$('instance').value?$('instance').value+'.':'';
+    const label=key?'V('+map.get(key)+')':id?.startsWith('A')?'I('+prefix+'x'+id+'.rout)':'I('+prefix+id+')';
     const index=result?.head.findIndex(n=>[label,label+'_mag'].some(s=>s.toLowerCase()===n.toLowerCase()));
     setProbe(false);props();
     if(!(index>0)||$('trace').hidden){$('tip').textContent='解析後に接地以外の端子か、電流列のある部品を選択してください。';return;}
@@ -395,23 +605,46 @@ board.onpointerdown=e=>{
       start=null;
     } else start=key;
   } else {
-    start=null;
     const wire=e.target.dataset.wire;
-    selected=wire!==undefined?Number(wire):e.target.closest('[data-id]')?.dataset.id;
-    if(active()){
-      const {x,y}=position(e);
-      drag={dx:x-active().x,dy:y-active().y,moved:false};
-      board.setPointerCapture(e.pointerId);
+    if(wire!==undefined&&start){
+      branch(e,Number(wire));start=null;update();return;
     }
+    start=null;
+    const id=e.target.closest('[data-id]')?.dataset.id;
+    const pos=position(e);
+    if(id && id[0]!=='P' && (e.shiftKey||e.ctrlKey||e.metaKey||$('multi').getAttribute('aria-pressed')==='true')){
+      if(active()&&selected[0]!=='P')groupIds.add(selected);
+      if(groupIds.has(id)){groupIds.delete(id);selected=[...groupIds].at(-1);}
+      else {groupIds.add(id);selected=id;}
+      update();return;
+    }
+    if(!groupIds.has(id))groupIds.clear();
+    selected=wire!==undefined?Number(wire):id;
+    if(active()){
+      drag={pos,origin:chosen().map(p=>({p,x:p.x,y:p.y})),anchor:{...active()}};
+    }else if(wire===undefined){
+      drag={pan:true,pos};
+    }
+    if(drag)board.setPointerCapture(e.pointerId);
   }
   update();
 };
 board.onpointermove=e=>{
-  if(!drag || !active()) return;
+  if(!drag)return;
   const {x,y}=position(e);
-  if(!drag.moved) {remember(); drag.moved=true;}
-  const snap=(v,max)=>Math.min(max,Math.max(65,$('snap').checked?Math.round(v/10)*10:Math.round(v)));
-  active().x=snap(x-drag.dx,535); active().y=snap(y-drag.dy,270);
+  const dx=x-drag.pos.x,dy=y-drag.pos.y;
+  if(drag.pan){
+    const v=board.viewBox.baseVal;viewport(v.x-dx,v.y-dy,v.width);return;
+  }
+  if(!drag.moved){
+    if(Math.hypot(dx,dy)<2)return;
+    remember();drag.moved=true;
+  }
+  const snap=v=>$('snap').checked?Math.round(v/10)*10:Math.round(v);
+  const a=drag.anchor;
+  for(const item of drag.origin){
+    item.p.x=item.x+snap(a.x+dx)-a.x;item.p.y=item.y+snap(a.y+dy)-a.y;
+  }
   draw();
 };
 board.onlostpointercapture=board.onpointerup=board.onpointercancel=()=>{drag=null;props();};
@@ -429,7 +662,7 @@ $('file').onchange=async e=>{
   try {
     const data=await file.text();
     remember();
-    if(file.name.toLowerCase().endsWith('.json')) restore(data);
+    if(file.name.toLowerCase().endsWith('.json')){clipboard=null;restore(data);}
     else {tab('code');$('deck').value=data;}
     stale();
   } catch(err){fail(err.message);}
@@ -459,8 +692,11 @@ function resultView() {
   $('trace').replaceChildren(...signals);
   $('trace').value=String(choice>0?choice:1);
   $('trace').disabled=false;
-  $('cursor').max=rows.length-1;
-  $('cursor').value=Math.floor(rows.length/4);
+  result.lo=0;result.hi=rows.length-1;
+  for(const id of ['cursor','cursorB']){
+    $(id).min=0;$(id).max=result.hi;
+    $(id).value=id==='cursor'?Math.floor(rows.length/4):result.hi;
+  }
   controls();
 }
 function unit(label){
@@ -525,15 +761,56 @@ function graph(target,xs,ys,extra,axis,log){
   const curve=(values,color)=>'<polyline fill="none" stroke="'+color+'" stroke-width="2.8" stroke-linejoin="round" points="'+values.map((v,i)=>x(i)+','+y(v)).join(' ')+'"/>';
   target.innerHTML=grid+'<text x="300" y="'+(base+48)+'" text-anchor="middle">'+esc(axis)+(log?' · log':'')+'</text>'+
     (extra?curve(extra,'#c16a1a'):'')+curve(ys,'#007464')+
-    '<path stroke="#526967" stroke-dasharray="4 4" class="guide"/><circle fill="#007464" r="5" stroke="white" stroke-width="2"/>';
-  return i=>{
+    '<path stroke="#694794" stroke-dasharray="5 3" class="guideB"/><circle class="pointB" fill="#694794" r="5" stroke="white" stroke-width="2"/>'+
+    '<path stroke="#007464" stroke-dasharray="4 4" class="guide"/><circle class="pointA"  fill="#007464" r="5" stroke="white" stroke-width="2"/>';
+  return (i,j)=>{
+    target.querySelector('.guideB').setAttribute('d','M'+x(j)+' 29V'+base);
+    target.querySelector('.pointB').setAttribute('cx',x(j));
+    target.querySelector('.pointB').setAttribute('cy',y(ys[j]));
     target.querySelector('.guide').setAttribute('d','M'+x(i)+' 29V'+base);
-    target.querySelector('circle').setAttribute('cx',x(i));
-    target.querySelector('circle').setAttribute('cy',y(ys[i]));
+    target.querySelector('.pointA').setAttribute('cx',x(i));
+    target.querySelector('.pointA').setAttribute('cy',y(ys[i]));
   };
 }
+// Integrate the square of the linear interpolant, including nonuniform timesteps.
+function timeStats(rows,ys,a,b,suffix){
+  const duration=rows[b][0]-rows[a][0];
+  if(!(duration>0))return [];
+  let area=0,min=ys[a],max=ys[a];
+  for(let k=a+1;k<=b;k++){
+    const u=ys[k-1],v=ys[k],dt=rows[k][0]-rows[k-1][0];
+    if(dt<0)return [];
+    area+=dt*(u*u+u*v+v*v)/3;
+    min=Math.min(min,v);max=Math.max(max,v);
+  }
+  const stats=['RMS '+fmt(Math.sqrt(area/duration))+suffix];
+  const mid=(min+max)/2;
+  let first,last,count=0;
+  for(let k=a+1;k<=b;k++){
+    if(ys[k-1]<=mid && ys[k]>mid){
+      const t=rows[k-1][0]+(mid-ys[k-1])/(ys[k]-ys[k-1])*(rows[k][0]-rows[k-1][0]);
+      if(!count)first=t;
+      last=t;count++;
+    }
+  }
+  if(count>1&&last>first)stats.push('推定 '+fmt((count-1)/(last-first))+' Hz');
+  return stats;
+}
+function range(all){
+  const a=+$('cursor').value,b=+$('cursorB').value;
+  result.lo=all?0:Math.min(a,b);
+  result.hi=all?result.rows.length-1:Math.max(a,b);
+  for(const id of ['cursor','cursorB']){
+    $(id).min=result.lo;$(id).max=result.hi;
+  }
+  plot();
+}
+$('zoomRange').onclick=()=>range(false);
+$('zoomAll').onclick=()=>range(true);
 function plot(){
-  const {head,rows}=result;
+  const {head,lo,hi}=result;
+  const rows=result.rows.slice(lo,hi+1);
+  $('zoomAll').disabled=lo===0&&hi===result.rows.length-1;
   const mode=$('view').value;
   const col=Number($('trace').value);
   const other=Number($('other').value);
@@ -543,7 +820,7 @@ function plot(){
   const log=horizontal===0 && head[0]==='frequency_Hz' && rows[0][0]>0;
   const xs=rows.map(r=>log?Math.log10(r[horizontal]):r[horizontal]);
   const title=bode?head[col].replace('_mag','')+' / '+(other?head[other].replace('_mag',''):'1'):head[col];
-  $('mode').textContent=bode?'利得':'選択点の値';
+  $('mode').textContent=bode?'A の利得':'A の値';
   $('phase').toggleAttribute('hidden',!bode);
   $('plot').style.display='block';$('probe').hidden=false;
   if(bode && rows.some(r=>r[col]<=0 || (other&&r[other]<=0))) {
@@ -557,14 +834,23 @@ function plot(){
   const movePrimary=graph($('plot'),xs,ys,extra,axis,log);
   const movePhase=bode?graph($('phase'),xs,phase,null,'位相差 (°) · 周波数 (Hz)',log):null;
   function move(){
-    const i=Number($('cursor').value);
-    $('coord').textContent=horizontal?head[horizontal]+' = '+fmt(xs[i])+unit(head[horizontal]):fmt(rows[i][0])+(head[0]==='time_s'?' s':head[0]==='frequency_Hz'?' Hz':'');
-    $('reading').textContent=fmt(ys[i])+(bode?' dB':unit(head[col]));
+    const i=Number($('cursor').value)-lo,j=Number($('cursorB').value)-lo;
+    const time=head[0]==='time_s',freq=head[0]==='frequency_Hz';
+    const yUnit=bode?' dB':unit(head[col]),xUnit=time?' s':freq?' Hz':'';
+    const coord=k=>horizontal?head[horizontal]+' = '+fmt(xs[k])+unit(head[horizontal]):fmt(rows[k][0])+xUnit;
+    $('coord').textContent=coord(i);
+    $('coordB').textContent=coord(j)+' · '+fmt(ys[j])+yUnit;
+    $('reading').textContent=fmt(ys[i])+yUnit;
+    const stats=[(time?'Δt':freq?'Δf':'Δ掃引')+' '+fmt(rows[j][0]-rows[i][0])+xUnit,
+      'ΔY '+fmt(ys[j]-ys[i])+yUnit];
+    if(time)stats.push(...timeStats(rows,ys,Math.min(i,j),Math.max(i,j),yUnit));
+    $('measure').textContent=stats.join('　');
+    $('zoomRange').disabled=i===j;
     $('legend').innerHTML='<span>'+esc(title)+'</span>'+(extra?'<span>'+esc(head[other])+'　'+fmt(extra[i])+unit(head[other])+'</span>':'')+
       (phase?'<b>位相差　'+fmt(phase[i])+'°</b>':'');
-    movePrimary(i);if(movePhase)movePhase(i);
+    movePrimary(i,j);if(movePhase)movePhase(i,j);
   }
-  $('cursor').oninput=move;move();
+  $('cursor').oninput=$('cursorB').oninput=move;move();
 }
 $('trace').onchange=$('view').onchange=chooseView;
 $('other').onchange=plot;

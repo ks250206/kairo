@@ -4,7 +4,18 @@ Shiki で電子回路の節点電圧と枝電流を計算するライブラリ�
 
 [日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
 
-## v0.7.0 でできること
+## v0.8 開発版の変更点
+
+安定版は [v0.7.0](https://github.com/ks250206/kairo/releases/tag/v0.7.0) です。以下は main と GitHub Pages で試せます。
+
+- Newton 反復の減衰と電源の増分調整、直流経路・並列電源・収束しない素子の診断。
+- MOS Level 3 の [速度飽和](circuits/advanced/velocity.cir) と [弱反転の近似](circuits/advanced/subthreshold.cir)。Shiki では `mos_transport(part, critical_voltage, nfactor)` を使います。
+- [降伏と直列抵抗](circuits/advanced/zener.cir) の BV・IBV・RS、[逆回復](circuits/advanced/recovery.cir) の TT。Shiki では `breakdown(part, bv, ibv)` と `diode_storage` を組み合わせます。
+- [コンデンサの ESR・ESL](circuits/advanced/decoupling.cir) と [コイルの巻線抵抗・磁気飽和](circuits/advanced/choke.cir)。`saturating_inductor(a, b, l0, isat, lmin)` は磁束鎖交数を tanh で近似します。K 結合は線形コイルのみです。
+- Studio の外部端子の追加・削除、パラメータ付き階層、インスタンスごとの内部プローブ。複数選択、コピーと貼り付け、配線分岐、拡大・移動。カーソル A・B で区間拡大、差分、実効値、推定周波数を表示。
+- [Windows x64、macOS ARM64、Linux ARM64 / x86-64 の開発版 CLI](https://ks250206.github.io/kairo/spice.html#native)。Windows は .NET Framework 4.x と標準 Shiki エンジンを使用します。
+
+## Studio と解析機能
 
 **[kairo Studio をブラウザで開く](https://ks250206.github.io/kairo/studio.html)** · [操作ガイドと解析リファレンス](https://ks250206.github.io/kairo/reference.html)
 
@@ -177,7 +188,7 @@ RL out 0 1k
 ```
 
 - MOSFET は `M1 drain gate source bulk nch W=10u L=1u` の 4 端子です。NMOS・PMOS の Level 1 で VTO、KP、LAMBDA、GAMMA、PHI を指定できます。Shiki の `mosfet(d,g,s,bulk,pmos,vto,beta,lambda,gamma,phi)` には beta = KP × W/L を渡します。PMOS のしきい値は通常負です。
-- [Level 2/3 の例](circuits/advanced/transport.cir) では Level 2 でチャネルに沿った空乏電荷を積分し、Level 3 で THETA による移動度低下を計算します。`mos_level(part, level, theta)` で選択できます。LD、RD、RS はネットリストから指定できます。Level 2 は LAMBDA × |Vds| が 1 未満の範囲を使います。Level 3 の LAMBDA、短チャネル補正、速度飽和、サブスレッショルドは対象外です。
+- [Level 2/3 の例](circuits/advanced/transport.cir) では Level 2 でチャネルに沿った空乏電荷を積分し、Level 3 で THETA による移動度低下を計算します。`mos_level(part, level, theta)` で選択できます。LD、RD、RS はネットリストから指定できます。Level 2 は LAMBDA × |Vds| が 1 未満の範囲を使います。Level 3 の LAMBDA、短チャネル補正は対象外です。VMAX は m/s、U0 は cm²/(V·s) です。NFACTOR は kairo 独自の弱反転近似です。
 - BJT は `Q1 collector base emitter np` の 3 端子です。NPN・PNP の Ebers–Moll モデルに IS、BF、BR、VAF を指定できます。Shiki では `bjt(c,b,e,pnp,saturation,bf,br,vaf)` を呼びます。VAF が 0 ならアーリー効果は無効です。
 - Gummel–Poon の高注入効果 IKF・IKR、逆アーリー電圧 VAR、放射係数 NF・NR、再結合電流 ISE・ISC と NE・NC に対応します。`gummel_poon(part, ikf, ikr, var, nf, nr, ise, ne, isc, nc)` は `bjt_storage` の前に呼びます。[高注入時の交流応答](circuits/advanced/rolloff.cir) では TF による順方向拡散電荷にもベース電荷の補正を適用します。RB・RC・RE はネットリスト内で固定抵抗に展開します。可変ベース抵抗やバイアス依存の走行時間は含みません。
 - `.subckt 名前 端子... params: r=1k` から `.ends` までを定義し、`X1 節点... 名前 r=2k` で呼び出します。内部の `{r}` は指定値に置換されます。内部節点、素子、ローカルモデルはインスタンスごとに独立します。定義はトップレベルに置きます。呼び出しは最大 24 階層、展開時の文と呼び出しは合計 4096 件までです。
@@ -202,7 +213,7 @@ RL out 0 1k
 - MOSFET にはバルクと D、S の間の PN 接合が入ります。IS の既定値は 1e-14 A です。端子が同一節点なら接合を省きます。ゲートの重なり容量は CGSO・CGDO に幅 W、CGBO に長さ L を掛けた値です。接合容量は CBD・CBS または CJ × AD・AS、側壁は CJSW × PD・PS で指定します。電圧依存性は PB、MJ、MJSW、FC で指定します。
 - BJT の TF と TR は順方向・逆方向の走行時間（秒）です。BE、BC の拡散電荷に加えて CJE・CJC、VJE・VJC、MJE・MJC、FC で空乏層容量を設定できます。単体ダイオードは TT、CJO、VJ、M、FC に対応します。容量と走行時間は既定で 0 です。
 - Shiki では `mos_parasitics`、`mos_sidewalls`、`bjt_storage`、`diode_storage` に既存の部品と数値を渡します。容量はすべて F 単位です。内部の電荷は過渡解析では時間差分、交流解析では直流動作点での微分容量として扱います。端子電流には変位電流も含まれます。
-- Shiki の半導体モデルの基準温度は 27 °C です。MOS の反転層電荷の分配、ボディダイオードの逆回復・降伏、BJT の高注入効果や電流依存の走行時間は含みません。
+- Shiki の半導体モデルの基準温度は 27 °C です。MOS の反転層電荷の分配、ボディダイオードの逆回復・降伏、BJT の電流依存の走行時間は含みません。
 
 ## 自分のプロジェクトで使う
 
@@ -243,7 +254,7 @@ fn main() -> Result[Unit, String] effects { Console } {
 
 非線形の直流解が直接求まらない場合は、独立源を段階的に増やし、仮に追加した接地コンダクタンスを段階的に 0 に戻します。元の回路で収束した場合だけ結果を返します。[初期勾配が 0 の例](circuits/continuation.cir) では出力が 1 V になります。
 
-ダイオードは既定で 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。降伏と直列抵抗はモデルに含みません。極端な部品値の組み合わせでは精度が落ちることがあります。
+ダイオードは既定で 27 °C の Shockley 式を Newton 法で解き、交流解析では直流動作点で線形化します。逆方向の降伏は BV と IBV、直列抵抗は RS で指定します。極端な部品値の組み合わせでは精度が落ちることがあります。
 
 線形の直流掃引が 3 点以上なら、疎行列 LU 分解を 1 回行い、切片と単位応答から各点を計算します。`prepare_sweep(parts, index)` と `sweep_at(plan, amplitude)` で同じ処理を利用できます。
 

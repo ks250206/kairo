@@ -14,28 +14,36 @@
 <span>Studio</span><a href="reference.html">使い方</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
 </nav></header>
 <main>
-<div class="top"><div><small>SHIKI　 /　 v0.7.0</small><h1>回路シミュレータ</h1></div>
+<div class="top"><div><small>SHIKI　 /　 v0.8.0 開発版</small><h1>回路シミュレータ</h1></div>
 <div class="actions"><button id="load">開く</button><input type="file" id="file" accept=".cir,.txt,.json,.sp" hidden>
 <button id="save">保存</button><button id="run">▶　解析する</button></div></div>
 <div class="panels">
 <section>
 <div class="bar"><div class="tabs"><button aria-pressed="true" id="diagram">回路図</button><button aria-pressed="false" id="code">SPICE</button></div>
-<select id="example" aria-label="回路例"><option value="">例を読み込む</option><option value="rc">RC 充電</option><option value="divider">分圧回路</option><option value="filter">周波数応答</option><option value="noise">抵抗の雑音</option><option value="mos">NMOS スイッチ</option><option value="bjt">NPN スイッチ</option><option value="amp">電圧フォロワ</option><option value="cascade">階層型 RC フィルタ</option><option value="line">伝送線路</option><option value="four">高調波</option></select>
+<select id="example" aria-label="回路例"><option value="">例を読み込む</option><option value="rc">RC 充電</option><option value="sine">正弦波 1 kHz</option><option value="divider">分圧回路</option><option value="filter">周波数応答</option><option value="noise">抵抗の雑音</option><option value="mos">NMOS スイッチ</option><option value="bjt">NPN スイッチ</option><option value="amp">電圧フォロワ</option><option value="cascade">階層型 RC フィルタ</option><option value="line">伝送線路</option><option value="four">高調波</option></select>
 </div>
 <div id="visual">
 <div class="sheets">
 <select id="sheet" aria-label="編集する階層"></select>
 <button id="createSheet">＋ サブ回路</button>
+<button id="addPin" hidden>＋ 端子</button>
 <button id="deleteSheet" hidden>定義を削除</button>
 <button id="openSheet" hidden>内部を編集 →</button>
 </div>
+<label id="definition" hidden>既定値<input id="defaults" placeholder="r=1k c=1u" spellcheck="false"></label>
 <div id="tools"><select id="type" aria-label="追加する部品"><option value="R">R　抵抗</option><option value="C">C　コンデンサ</option><option value="L">L　コイル</option><option value="V">V　電圧源</option><option value="I">I　電流源</option><option value="D">D　ダイオード</option><option value="M">M　MOSFET</option><option value="Q">Q　BJT</option><option value="A">A　オペアンプ</option><option value="X">X　サブ回路</option><option value="G">⏚　接地</option></select>
 <button id="add">＋ 追加</button><button id="undo">元に戻す</button><button id="redo">やり直す</button><button id="clear">全消去</button></div>
+<div class="editbar">
+<button id="multi" aria-pressed="false">複数選択</button><button id="copy">コピー</button><button id="paste">貼り付け</button>
+<div><button id="smaller" aria-label="縮小">−</button><button id="fit">全体</button><button id="larger" aria-label="拡大">＋</button></div>
+</div>
 <svg id="board" viewBox="0 0 600 336" aria-label="部品をドラッグで移動。端子を2つ選択して配線"></svg>
 <div class="editor-options"><select id="standard" aria-label="抵抗記号"><option value="ieee">IEEE 抵抗</option><option value="iec">IEC 抵抗</option></select>
 <button id="pick" aria-pressed="false" title="端子で電圧、部品で電流を選択">プローブ</button>
+<select id="instance" aria-label="プローブの対象" hidden></select>
 <label><input id="snap" type="checkbox" checked>グリッド吸着</label></div>
 <div class="props"><b id="id"></b><input id="value" aria-label="部品値" autocomplete="off"><select id="polarity" aria-label="素子の種類" hidden></select><button id="rotate">回転</button><button id="remove">削除</button></div>
+<label id="override" hidden>個別の値<input id="params" placeholder="r=2k" spellcheck="false"></label>
 <label>解析条件<input id="analysis" value=".tran 25u 5m UIC" spellcheck="false"></label>
 <p id="tip">部品をドラッグで移動。丸い端子を2つ選ぶと配線できます。</p>
 </div>
@@ -54,7 +62,12 @@
 </div><div id="legend"></div>
 <svg id="plot" viewBox="0 0 560 304" role="img" aria-label="解析結果のグラフ"></svg>
 <svg id="phase" viewBox="0 0 560 250" role="img" aria-label="位相差" hidden></svg>
-<label id="probe" hidden><output id="coord"></output><input id="cursor" aria-label="測定点" type="range" min="0" value="0"></label>
+<div id="probe" hidden>
+<label>A <output id="coord"></output><input id="cursor" aria-label="測定点 A" type="range" min="0" value="0"></label>
+<label>B <output id="coordB"></output><input id="cursorB" aria-label="測定点 B" type="range" min="0" value="0"></label>
+<output id="measure"></output>
+<div class="range"><button id="zoomRange">A–B 間を拡大</button><button id="zoomAll">全区間</button></div>
+</div>
 <div id="table" hidden></div>
 <p id="status" role="status"></p>
 </section>

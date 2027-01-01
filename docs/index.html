@@ -14,11 +14,11 @@
 <a href="#start">導入</a><a href="spice.html">SPICE・CLI</a><a href="#api">API</a><a href="https://github.com/ks250206/kairo">GitHub ↗</a>
 </nav></header>
 <main id="top">
-<div class="intro"><small>SHIKI LIBRARY　 /　 v0.7.0</small>
+<div class="intro"><small>SHIKI LIBRARY　 /　 v0.8.0 開発版</small>
 <h1>Shiki で電子回路を解く</h1>
 <p>kairo は、電子回路の電圧と電流を求める Shiki ライブラリです。<br>まずは抵抗とコンデンサの値を変えて、充電の速さを比べてみましょう。</p>
-<div class="launch"><a href="studio.html">▶　回路図エディタで解析する</a><a href="reference.html">v0.7 の機能と使い方 →</a></div>
-<a class="jump" href="reference.html#hierarchy">階層型回路図を編集する →</a><br><a class="jump" href="spice.html#native">Linux 版 CLI を入手する →</a><br><a class="jump" href="analysis.html">SPICE で遅延・電力・利得を測る →</a><br><a class="jump" href="charge.html">ボディダイオード・寄生容量・電荷蓄積 →</a><br><a class="jump" href="devices.html">MOSFET・BJT・サブ回路のガイド →</a><br><a class="jump" href="spice.html">SPICE ファイルで半波整流回路を解析する →</a></div>
+<div class="launch"><a href="studio.html">▶　回路図エディタで解析する</a><a href="reference.html">v0.8 の機能と使い方 →</a></div>
+<a class="jump" href="reference.html#hierarchy">階層型回路図を編集する →</a><br><a class="jump" href="spice.html#native">各 OS の CLI を入手する →</a><br><a class="jump" href="analysis.html">SPICE で遅延・電力・利得を測る →</a><br><a class="jump" href="charge.html">ボディダイオード・寄生容量・電荷蓄積 →</a><br><a class="jump" href="devices.html">MOSFET・BJT・サブ回路のガイド →</a><br><a class="jump" href="spice.html">SPICE ファイルで半波整流回路を解析する →</a></div>
 <section class="lab" aria-label="RC 充電シミュレーター">
 <div class="controls">
 <div class="heading"><h2>RC 直列回路</h2><button id="reset">初期値に戻す</button></div>
@@ -130,6 +130,9 @@ fn main() -&gt; Result[Unit, String] effects { Console } {
 <dt>zero(parts) → State</dt><dd>全電圧・全電流がゼロの初期状態を作ります。接続の可解性は解析時に判定します。</dd>
 <dt>step(parts, previous, seconds) → State</dt><dd>後退オイラー法で正の時間幅（秒）だけ進めます。前の State からコンデンサの端子間電圧、コイル電流、半導体の端子電圧から求めた電荷を引き継ぎます。配線と部品順を固定し、電源はステップ終端の値を指定します。</dd>
 <dt>ac(parts, hz) → Phasor</dt><dd>線形回路を正の周波数（Hz）で正弦波定常応答を計算します。電源値は実数、時間依存は exp(+jωt) です。実部 re と虚部 im はそれぞれ State です。</dd>
+<dt>mos_transport(part, critical_voltage, nfactor)</dt><dd>Level 3 に<a href="devices.html#velocity">速度飽和と弱反転</a>を設定します。特性電圧（V）と傾き係数は、それぞれ 0 で無効になります。</dd>
+<dt>breakdown(part, bv, ibv)</dt><dd>単体ダイオードの降伏電圧（V）と基準逆電流（A）を正の値で設定します。</dd>
+<dt>saturating_inductor(a, b, l0, isat, lmin)</dt><dd><a href="spice.html#passives">磁気飽和するコイル</a>を作ります。l0 と lmin は H、isat は A です。これら 3 関数は Result[Part, String] を返します。</dd>
 <dt>mos_parasitics / mos_sidewalls / bjt_storage / diode_storage</dt><dd><a href="charge.html#api">接合と電荷のパラメータ</a>を既存の部品に設定し、Result[Part, String] を返します。</dd>
 <dt>small_signal(parts, bias, imaginary, hz) → Phasor</dt><dd>ダイオードやトランジスタを含む回路に使えます。bias は dc で求めた動作点です。電源の交流振幅の実部を parts に、虚部を部品順の配列 imaginary に指定します。受動素子の虚部には 0 を渡します。</dd>
 <dt>with_source(part, value) → Part</dt><dd>独立電源の接続と種類を保ったまま電源値を変更します。</dd>
