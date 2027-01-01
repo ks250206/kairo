@@ -1,0 +1,5 @@
+* Driving point impedance of a bypass capacitor, 1 A test current
+I1 0 out AC 1
+C1 out 0 100n ESR=50m ESL=1n
+.ac dec 20 10k 1g
+.end

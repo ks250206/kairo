@@ -48,3 +48,5 @@ if __name__ == "__main__":
     compare("pnp", ["V(out)"], 1e-5)
     compare("bjt", ["V(out)_re", "V(out)_im"], 1e-5)
     compare("advanced/rolloff", ["V(out)_re", "V(out)_im"], 1e-5)
+    compare("advanced/velocity", ["V(out)"], 1e-6)
+    compare("advanced/zener", ["V(out)"], 1e-6)

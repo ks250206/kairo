@@ -1,0 +1,6 @@
+* Differential inductance falls as the core saturates
+V1 in 0 5
+L1 in 0 1m Rser=1 Isat=0.5 Lmin=80u
+.options method=gear
+.tran 2u 300u UIC
+.end

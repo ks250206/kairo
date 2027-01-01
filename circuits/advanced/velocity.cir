@@ -1,0 +1,8 @@
+* Level 3 with velocity saturation
+Vdd dd 0 3.3
+Vg g 0 0
+R1 dd out 1k
+M1 out g 0 0 nch W=20u L=1u
+.model nch NMOS(LEVEL=3 VTO=0.65 KP=100u THETA=0.12 VMAX=1e5 U0=600)
+.dc Vg 0 3.3 0.05
+.end

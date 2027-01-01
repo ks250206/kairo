@@ -60,7 +60,7 @@ fn parameters(w: Array[String], first: Int, allowed: Array[String], line: Int) -
       return Err(location(line) + "unsupported or repeated parameter " + key)
     }
     let x = number(w[j + 1], line)?
-    let positive = ["level", "nf", "nr", "ne", "nc", "is", "n", "kp", "phi", "w", "l", "bf", "br", "pb", "vje", "vjc", "vj"]
+    let positive = ["bv", "ibv", "vmax", "u0", "nfactor", "isat", "lmin", "level", "nf", "nr", "ne", "nc", "is", "n", "kp", "phi", "w", "l", "bf", "br", "pb", "vje", "vjc", "vj"]
     if key != "vto" && key != "vt" && key != "it" && (x < 0.0 || (x == 0.0 && find(positive, key) >= 0)) {
       return Err(location(line) + "invalid " + key)
     }
@@ -81,8 +81,8 @@ fn model(w: Array[String], line: Int) -> Result[Model, String] {
     return Err(location(line) + "expected .model name type")
   }
   let kind = w[2]
-  let mut allowed = ["is", "n", "cjo", "tt", "vj", "m", "fc"]
-  if kind == "nmos" || kind == "pmos" { allowed = ["level", "theta", "ld", "rd", "rs", "kp", "vto", "lambda", "gamma", "phi", "is", "cgso", "cgdo", "cgbo", "cbd", "cbs", "cj", "pb", "mj", "fc", "cjsw", "mjsw"] }
+  let mut allowed = ["bv", "ibv", "rs", "is", "n", "cjo", "tt", "vj", "m", "fc"]
+  if kind == "nmos" || kind == "pmos" { allowed = ["level", "vmax", "u0", "nfactor", "theta", "ld", "rd", "rs", "kp", "vto", "lambda", "gamma", "phi", "is", "cgso", "cgdo", "cgbo", "cbd", "cbs", "cj", "pb", "mj", "fc", "cjsw", "mjsw"] }
   else if kind == "npn" || kind == "pnp" { allowed = ["is", "bf", "br", "vaf", "var", "ikf", "ikr", "nf", "nr", "ise", "ne", "isc", "nc", "rb", "rc", "re", "tf", "tr", "cje", "cjc", "vje", "vjc", "mje", "mjc", "fc"] }
   else if kind == "sw" || kind == "csw" {
     let keys = if kind == "sw" { ["ron", "roff", "vt", "vh"] } else { ["ron", "roff", "it", "ih"] }
@@ -102,7 +102,11 @@ fn semiconductor(w: Array[String], pins: Array[Int], models: Array[Model], line:
     let p = m.values
     if kind == "d" && m.kind == "d" && w.len() == 4 {
       let d = k.diode(pins[0], pins[1], p.get("is").unwrap_or(1e-14), p.get("n").unwrap_or(1.0))
-      return k.diode_storage(d, p.get("tt").unwrap_or(0.0), p.get("cjo").unwrap_or(0.0), p.get("vj").unwrap_or(1.0), p.get("m").unwrap_or(0.5), p.get("fc").unwrap_or(0.5))
+      if p.get("ibv").is_some() && !p.get("bv").is_some() {
+        return Err(location(line) + "IBV needs BV")
+      }
+      let junction = if p.get("bv").is_some() { k.breakdown(d, p.get("bv").unwrap_or(0.0), p.get("ibv").unwrap_or(1e-3))? } else { d }
+      return k.diode_storage(junction, p.get("tt").unwrap_or(0.0), p.get("cjo").unwrap_or(0.0), p.get("vj").unwrap_or(1.0), p.get("m").unwrap_or(0.5), p.get("fc").unwrap_or(0.5))
     }
     if kind == "q" && (m.kind == "npn" || m.kind == "pnp") && w.len() == 5 {
       let e = k.bjt(pins[0], pins[1], pins[2], m.kind == "pnp", p.get("is").unwrap_or(1e-16), p.get("bf").unwrap_or(100.0), p.get("br").unwrap_or(1.0), p.get("vaf").unwrap_or(0.0))
@@ -128,7 +132,12 @@ fn semiconductor(w: Array[String], pins: Array[Int], models: Array[Model], line:
       let cbs = p.get("cbs").unwrap_or(cj * geometry.get("as").unwrap_or(0.0))
       let level = if p.get("level").unwrap_or(1.0) == 3.0 { 3 } else if p.get("level").unwrap_or(1.0) == 2.0 { 2 } else { 1 }
       let channel = k.mos_level(e, level, p.get("theta").unwrap_or(0.0))?
-      let device = k.mos_parasitics(channel, p.get("is").unwrap_or(1e-14),
+      if p.get("u0").is_some() && !p.get("vmax").is_some() {
+        return Err(location(line) + "U0 needs VMAX")
+      }
+      let critical = p.get("vmax").unwrap_or(0.0) * length / (p.get("u0").unwrap_or(600.0) * 1e-4)
+      let transport = if critical > 0.0 || p.get("nfactor").is_some() { k.mos_transport(channel, critical, p.get("nfactor").unwrap_or(0.0))? } else { channel }
+      let device = k.mos_parasitics(transport, p.get("is").unwrap_or(1e-14),
         width * p.get("cgso").unwrap_or(0.0), width * p.get("cgdo").unwrap_or(0.0), length * p.get("cgbo").unwrap_or(0.0),
         cbd, cbs, p.get("pb").unwrap_or(0.8), p.get("mj").unwrap_or(0.5), p.get("fc").unwrap_or(0.5))?
       let side = p.get("cjsw").unwrap_or(0.0)
@@ -147,6 +156,9 @@ fn series_devices(records: Array[h.Statement], models: Array[Model]) -> Result[A
   for m in models {
     for key in ["rc", "rb", "re", "rd", "rs"] { if m.values.get(key).unwrap_or(0.0) > 0.0 { needed = true } }
   }
+  for rec in records {
+    if (rec.tokens[0].starts_with("c") || rec.tokens[0].starts_with("l")) && rec.tokens.len() > 4 { needed = true }
+  }
   if !needed {
     return Ok(records)
   }
@@ -158,10 +170,44 @@ fn series_devices(records: Array[h.Statement], models: Array[Model]) -> Result[A
   let mut series: Array[h.Statement] = []
   for rec in records {
     let mut w = rec.tokens
+    let capacitor = w[0].starts_with("c")
+    if (capacitor || w[0].starts_with("l")) && w.len() > 4 {
+      let mut clean = [w[0], w[1], w[2], w[3]]
+      let mut index = 4
+      let mut added_r = false
+      let mut added_l = false
+      while index < w.len() {
+        let key = w[index]
+        let raw = w.get(index + 1).ok_or(location(rec.line) + "missing " + key + " value")?
+        index += 2
+        if key == "esr" || key == "rser" || (capacitor && key == "esl") {
+          let coil = key == "esl"
+          if (coil && added_l) || (!coil && added_r) {
+            return Err(location(rec.line) + "repeated " + key)
+          }
+          if coil { added_l = true } else { added_r = true }
+          let x = number(raw, rec.line)?
+          if x < 0.0 {
+            return Err(location(rec.line) + "negative " + key)
+          }
+          if x == 0.0 { continue }
+          let tag = w[0] + "." + key
+          let node = rec.path + tag + ".int"
+          if reserved.get(node).is_some() {
+            return Err(location(rec.line) + "reserved internal node " + node)
+          }
+          let prefix = if coil { "l." } else { "r." }
+          series = series.push(h.Statement { tokens: [prefix + tag, clean[1], node, raw], line: rec.line, path: rec.path })
+          clean[1] = node
+        } else { clean = clean.push(key).push(raw) }
+      }
+      w = clean
+    }
     let mos = w[0].starts_with("m")
-    let index = if mos { 5 } else { 4 }
-    if (mos || w[0].starts_with("q")) && w.len() > index {
-      let keys = if mos { ["rd", "", "rs"] } else { ["rc", "rb", "re"] }
+    let diode = w[0].starts_with("d")
+    let index = if mos { 5 } else if diode { 3 } else { 4 }
+    if (mos || diode || w[0].starts_with("q")) && w.len() > index {
+      let keys = if mos { ["rd", "", "rs"] } else if diode { ["rs", "", ""] } else { ["rc", "rb", "re"] }
       for m in models {
         if m.name != w[index] { continue }
         for j in 0..<3 {
@@ -549,8 +595,18 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
           let delta = temp - 27.0
           factor += delta * number(w[5], line)?
           if w.len() == 7 { factor += delta * delta * number(w[6], line)? }
-        } else if w.len() == 6 && (kind == "c" || kind == "l") && w[4] == "ic" {
-          initial = initial.push(Setting { field: kind, index: parts.len(), value: number(w[5], line)? })
+        } else if kind == "c" || kind == "l" {
+          let mut n = 4
+          let mut has_ic = false
+          while n < w.len() {
+            if w[n] == "ic" && !has_ic {
+              initial = initial.push(Setting { field: kind, index: parts.len(), value: number(w[n + 1], line)? })
+              has_ic = true
+            } else if kind != "l" || (w[n] != "isat" && w[n] != "lmin") {
+              return Err(location(line) + "invalid or repeated " + w[n])
+            }
+            n += 2
+          }
         } else if w.len() != 4 {
           return Err(location(line) + "unsupported parameters on " + name)
         }
@@ -563,7 +619,17 @@ pub fn parse_netlist(text: String) -> Result[Deck, String] {
         }
         if kind == "r" { e = k.resistor(a, b, value) }
         else if kind == "c" { e = k.capacitor(a, b, value) }
-        else { e = k.inductor(a, b, value) }
+        else {
+          let mut fields: Array[String] = []
+          let mut n = 4
+          while n < w.len() {
+            if w[n] != "ic" { fields = fields.push(w[n]).push(w[n + 1]) }
+            n += 2
+          }
+          let options = parameters(fields, 0, ["isat", "lmin"], line)?
+          if fields.len() == 0 { e = k.inductor(a, b, value) }
+          else { e = k.saturating_inductor(a, b, value, options.get("isat").ok_or(location(line) + "LMIN needs ISAT")?, options.get("lmin").unwrap_or(value * 0.05))? }
+        }
       }
       signal = signal.push(e)
     }
@@ -719,6 +785,52 @@ fn ac_sweep(deck: Deck) -> Result[String, String] {
 
 /// Run exactly one analysis and emit a CSV table with SI values.
 pub fn waveform(deck: Deck, rtol: F64) -> Result[String, String] {
+  match analyze_deck(deck, rtol) {
+    Ok(csv) => Ok(csv),
+    Err(msg) => Err(diagnostic(deck, msg)),
+  }
+}
+
+// Inspect failed decks only. Include real instance paths in Newton diagnostics.
+fn diagnostic(deck: Deck, msg: String) -> String {
+  if msg.contains("branch #") {
+    for i in 0..<deck.names.len() {
+      let key = "branch #" + (i + 1).to_string() + "."
+      if msg.contains(key) {
+        return msg.replace(key, deck.names[i] + ".")
+      }
+    }
+  }
+  let lower = msg.to_lower()
+  if !lower.contains("singular") && !lower.contains("pivot") && !lower.contains("rank deficient") {
+    return msg
+  }
+  let mut sources: Map[String, String] = Map.new()
+  let mut dc = Array.filled(deck.nodes.len(), false)
+  dc[0] = true
+  for j in 0..<deck.parts.len() {
+    let e = deck.parts[j]
+    if e.kind == "V" {
+      let key = e.a.to_string() + "/" + e.b.to_string()
+      let reverse = e.b.to_string() + "/" + e.a.to_string()
+      if sources.get(key).is_some() {
+        return msg + ": parallel ideal sources " + sources.get(key).unwrap_or("") + " and " + deck.names[j]
+      }
+      sources = sources.insert(key, deck.names[j]).insert(reverse, deck.names[j])
+    }
+    if e.kind != "C" && e.kind != "I" {
+      dc[e.a] = true
+      dc[e.b] = true
+    }
+  }
+  for j in 1..<dc.len() { if !dc[j] {
+    return msg + ": check DC return path at node " + deck.nodes[j]
+  }
+  }
+  msg + ": check floating nodes and ideal voltage-source loops"
+}
+
+fn analyze_deck(deck: Deck, rtol: F64) -> Result[String, String] {
   let w = deck.command
   let line = deck.line
   let at = location(line)

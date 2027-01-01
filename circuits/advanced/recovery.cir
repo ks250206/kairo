@@ -1,0 +1,7 @@
+* Forward charge removal on polarity reversal
+V1 in 0 PWL(0 1 10n 1 11n -1 100n -1)
+R1 in out 100
+D1 out 0 fast
+.model fast D(IS=1e-14 TT=50n CJO=1p)
+.tran 0.5n 100n
+.end

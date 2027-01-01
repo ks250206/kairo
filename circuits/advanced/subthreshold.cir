@@ -1,0 +1,9 @@
+* Compare two Level 3 transistors around threshold
+Vd dd 0 1
+Vg g 0 0
+M1 dd g 0 0 smooth W=10u L=1u
+M2 dd g 0 0 sharp W=10u L=1u
+.model smooth NMOS(LEVEL=3 VTO=0.7 KP=100u NFACTOR=1.4)
+.model sharp NMOS(LEVEL=3 VTO=0.7 KP=100u)
+.dc Vg 0.2 0.85 0.005
+.end

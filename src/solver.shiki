@@ -71,6 +71,54 @@ pub fn mos_level(e: Part, level: Int, theta: F64) -> Result[Part, String] {
   })
 }
 
+/// Voltage at which the channel field reaches VMAX / mobility, and weak-inversion slope.
+pub fn mos_transport(e: Part, critical_voltage: F64, nfactor: F64) -> Result[Part, String] {
+  if e.kind != "M" || e.params.get(5).unwrap_or(1.0) != 3.0 || critical_voltage < 0.0 || nfactor < 0.0 || !critical_voltage.is_finite() || !nfactor.is_finite() {
+    return Err("velocity saturation and NFACTOR require MOS level 3")
+  }
+  let p = e.params
+  Ok(Part { kind: "M", a: e.a, b: e.b, control: e.control, bulk: e.bulk, value: e.value, thermal: 0.025864925786,
+    params: [p[0], p[1], p[2], p[3], p[4], 3.0, p[6], critical_voltage, nfactor], links: e.links, code: [], couplings: []
+  })
+}
+
+/// Reverse current IBV at a reverse voltage BV. TT and junction charges are preserved.
+pub fn breakdown(e: Part, bv: F64, ibv: F64) -> Result[Part, String] {
+  if e.kind != "D" || bv <= 0.0 || ibv <= 0.0 || !bv.is_finite() || !ibv.is_finite() {
+    return Err("expected positive diode BV and IBV")
+  }
+  Ok(Part { kind: "D", a: e.a, b: e.b, control: 0, bulk: 0, value: e.value, thermal: e.thermal,
+    params: [bv, ibv], links: e.links, code: [], couplings: []
+  })
+}
+
+fn diode_law(e: Part, vd: F64) -> (F64, F64) {
+  let forward = e.value * (vd / e.thermal).exp()
+  let mut reverse = 0.0
+  let mut zero_bias = 0.0
+  if e.params.len() > 0 {
+    reverse = e.params[1] * ((-vd - e.params[0]) / e.thermal).exp()
+    zero_bias = e.params[1] * (-e.params[0] / e.thermal).exp()
+  }
+  (forward - e.value - reverse + zero_bias, (forward + reverse) / e.thermal)
+}
+
+/// Smooth flux linkage with incremental inductance falling from L0 to Lmin.
+pub fn saturating_inductor(a: Int, b: Int, l0: F64, isat: F64, lmin: F64) -> Result[Part, String] {
+  if !l0.is_finite() || !lmin.is_finite() || !isat.is_finite() || isat <= 0.0 || lmin <= 0.0 || lmin >= l0 {
+    return Err("expected ISAT > 0 and 0 < LMIN < L")
+  }
+  Ok(Part { kind: "L", a: a, b: b, control: 0, bulk: 0, value: l0, thermal: 0.0, params: [isat, lmin], links: [], code: [], couplings: [] })
+}
+
+fn magnetic(e: Part) -> Bool { e.kind == "L" && e.params.len() == 2 }
+fn flux(e: Part, current: F64) -> (F64, F64) {
+  let t = (current / e.params[0]).tanh()
+  let floor = e.params[1]
+  let span = e.value - floor
+  (floor * current + span * e.params[0] * t, floor + span * (1.0 - t * t))
+}
+
 fn reciprocal(x: F64) -> F64 { if x == 0.0 { 0.0 } else { 1.0 / x } }
 
 /// Modified Gummel-Poon transport. Apply before bjt_storage when NF or NR differs from 1.
@@ -192,7 +240,7 @@ pub fn behavioral(a: Int, b: Int, volts: Bool, text: String, nodes: Array[String
 pub fn at_time(e: Part, t: F64) -> Part { source_law(e.a, e.b, e.kind, e.code, t) }
 
 pub fn nonlinear(e: Part) -> Bool {
-  is_switch(e) || e.kind == "D" || e.kind == "M" || e.kind == "Q" || e.kind == "BV" || e.kind == "BI"
+  magnetic(e) || is_switch(e) || e.kind == "D" || e.kind == "M" || e.kind == "Q" || e.kind == "BV" || e.kind == "BI"
 }
 
 pub fn with_source(e: Part, value: F64) -> Result[Part, String] {
@@ -346,7 +394,16 @@ fn channel(e: Part, u: Bias, seed: Bool) -> Law {
   let level = e.params.get(5).unwrap_or(1.0)
   let r = if body <= 0.0 { (phi - body).sqrt() } else if level == 1.0 { (root - body / (2.0 * root)).max(0.0) } else { root / (1.0 + 0.5 * body / phi) }
   let dr = if body <= 0.0 { -0.5 / r } else if level != 1.0 { -0.5 * r * r / (phi * root) } else if r > 0.0 { -0.5 / root } else { 0.0 }
-  let over = (u.x - shift - e.params[1] - gamma * (r - root)).max(0.0)
+  let raw = u.x - shift - e.params[1] - gamma * (r - root)
+  let mut over = raw.max(0.0)
+  let mut gate = 1.0
+  let width = 2.0 * e.thermal * e.params.get(8).unwrap_or(0.0)
+  if width > 0.0 {
+    // Stable softplus gives exp(Vgs / (n VT)) below threshold in saturation.
+    let t = (-(raw.abs()) / width).exp()
+    over += width * (1.0 + t).ln()
+    gate = if raw < 0.0 { t / (1.0 + t) } else { 1.0 / (1.0 + t) }
+  }
   let mut pinch = v.min(over)
   let mut modulation = 1.0 + e.params[2] * v
   let mut ids = e.value * pinch * (over - 0.5 * pinch)
@@ -373,12 +430,29 @@ fn channel(e: Part, u: Bias, seed: Bool) -> Law {
   } else if level == 3.0 && over > 0.0 {
     let theta = e.params[6]
     let body_factor = 1.0 + gamma / (4.0 * r)
-    pinch = v.min(over / body_factor)
+    let critical = e.params.get(7).unwrap_or(0.0)
+    let limit = over / body_factor
     modulation = 1.0 / (1.0 + theta * over)
+    let vc = critical / modulation
+    let sat = if critical > 0.0 { 2.0 * limit * vc / (limit + vc + (limit * limit + vc * vc).sqrt()) } else { limit }
+    pinch = v.min(sat)
+    let mobility = 1.0 / (1.0 + theta * over + if critical > 0.0 { pinch / critical } else { 0.0 })
     ids = e.value * pinch * (over - 0.5 * body_factor * pinch)
-    gm = (e.value * pinch - ids * theta * modulation) * modulation
-    gb = -gm * gamma * dr + e.value * modulation * pinch * pinch * gamma * dr / (8.0 * r * r)
-    slope = e.value * (over - body_factor * pinch).max(0.0) * modulation
+    modulation = mobility
+    gm = (e.value * pinch - ids * theta * mobility) * mobility * gate
+    gb = -gm * gamma * dr + e.value * mobility * pinch * pinch * gamma * dr / (8.0 * r * r)
+    let loss = if critical > 0.0 { ids * mobility / critical } else { 0.0 }
+    let dp = (e.value * (over - body_factor * pinch) - loss) * mobility
+    slope = if v < sat { dp } else { 0.0 }
+    // Above saturation Vdsat = limit + vc - hypot(limit, vc).
+    // Both arguments vary with Vgs, and the body factor varies with Vbs.
+    if v >= sat && critical > 0.0 {
+      let norm = (limit * limit + vc * vc).sqrt()
+      let ds = (1.0 - limit / norm) / body_factor
+      let extra = dp * gate * (ds + (1.0 - vc / norm) * critical * theta)
+      gm += extra
+      gb += dp * ds * limit * gamma * dr / (4.0 * r * r) - extra * gamma * dr
+    }
   }
   let dir = if reverse { -1.0 } else { 1.0 }
   let gd = if reverse { slope + gm + gb } else { slope }
@@ -578,14 +652,13 @@ fn assemble(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Arra
       if omega == 0.0 { rhs[k] = law.offset }
     } else if e.kind == "D" {
       let vd = junction[j].x
-      let forward = e.value * (vd / e.thermal).exp()
-      let g = forward / e.thermal
+      let (current, g) = diode_law(e, vd)
       if !g.is_finite() {
         return Err("diode exponential overflow")
       }
       p = -g
       q = 1.0
-      if omega == 0.0 { rhs[k] = forward - e.value - g * vd }
+      if omega == 0.0 { rhs[k] = current - g * vd }
     } else if e.kind == "R" {
       q = -e.value
     } else if e.kind == "C" {
@@ -598,6 +671,16 @@ fn assemble(parts: Array[Part], prev: State, dt: F64, omega: F64, junction: Arra
         let old = hist.old.v[e.a] - hist.old.v[e.b]
         rhs[k] = p * (v + hist.weight * (v - old))
         if hist.trap { rhs[k] -= prev.i[j] }
+      }
+    } else if magnetic(e) {
+      let (phi, differential) = flux(e, guess.i[j])
+      qi = -omega * differential
+      if dt > 0.0 {
+        let (recent, _) = flux(e, prev.i[j])
+        let (old, _) = flux(e, hist.old.i[j])
+        q = -differential / dt
+        rhs[k] = (phi - differential * guess.i[j] - recent - hist.weight * (recent - old)) / dt
+        if hist.trap { rhs[k] -= prev.v[e.a] - prev.v[e.b] }
       }
     } else {
       qi = -omega * e.value
@@ -904,12 +987,28 @@ fn operating(parts: Array[Part], prev: State, dt: F64, hist: History, gmin: F64)
   let mut seed = false
   for e in parts { if e.kind == "M" && dt == 0.0 { seed = true } }
   let mut guess = if prev.v.len() > 0 { prev } else { zero(parts)? }
-  for _ in 0..<150 {
+  let mut failing = ""
+  let mut prior = 1e300
+  let mut damping = 1.0
+  for iteration in 0..<150 {
     let s = linear(parts, prev, dt, 0.0, junction, [], seed, hist, gmin, guess)?.re
     let mut done = true
+    let mut largest = 0.0
     for j in 0..<parts.len() {
       let e = parts[j]
       if !nonlinear(e) { continue }
+      let mut residual = (s.i[j] - guess.i[j]).abs()
+      if e.kind != "L" {
+        residual = residual.max((s.v[e.a] - guess.v[e.a]).abs()).max((s.v[e.b] - guess.v[e.b]).abs())
+      }
+      if residual > largest {
+        largest = residual
+        failing = e.kind + " branch #" + (j + 1).to_string()
+      }
+      if magnetic(e) {
+        if dt > 0.0 && (s.i[j] - guess.i[j]).abs() > 1e-12 + 1e-9 * s.i[j].abs() { done = false }
+        continue
+      }
       if is_switch(e) {
         if switch_on(e, j, s, prev) != switch_on(e, j, guess, prev) { done = false }
         continue
@@ -933,11 +1032,13 @@ fn operating(parts: Array[Part], prev: State, dt: F64, hist: History, gmin: F64)
         let vbd = limited(old.z - old.y, bd, 0.025864925786)
         junction[j] = Bias { x: old.x + weight * (u.x - old.x), y: vbs - vbd, z: vbs }
       } else {
-        let vx = limited(old.x, u.x, e.thermal)
+        let vx = if e.kind == "D" && e.params.len() > 0 && u.x < -e.params[0] {
+          -e.params[0] - limited(-old.x - e.params[0], -u.x - e.params[0], e.thermal)
+        } else { limited(old.x, u.x, e.thermal) }
         let vy = limited(old.y, u.y, e.thermal)
         junction[j] = Bias { x: vx, y: vy, z: 0.0 }
         if e.kind == "D" && vx == u.x && (dt == 0.0 || e.links.len() == 0) {
-          let exact = e.value * ((vx / e.thermal).exp() - 1.0)
+          let (exact, _) = diode_law(e, vx)
           if !exact.is_finite() {
             return Err("diode current overflow")
           }
@@ -945,7 +1046,28 @@ fn operating(parts: Array[Part], prev: State, dt: F64, hist: History, gmin: F64)
         }
       }
     }
-    guess = s
+    // Damp oscillating Newton iterates, keeping the accepted history fixed.
+    // Only the full, undamped solution may pass the convergence checks.
+    if !done && iteration >= 3 && switches.len() == 0 {
+      if largest > 0.95 * prior { damping = (0.5 * damping).max(0.125) }
+      else { damping = (1.5 * damping).min(1.0) }
+    }
+    prior = largest
+    if !done && damping < 1.0 {
+      let mut v = guess.v
+      let mut currents = guess.i
+      for h in 1..<v.len() { v[h] += damping * (s.v[h] - v[h]) }
+      for h in 0..<currents.len() { currents[h] += damping * (s.i[h] - currents[h]) }
+      guess = State { v: v, i: currents, latched: [] }
+      for h in 0..<parts.len() {
+        let device = parts[h]
+        if device.kind == "M" {
+          let u = point(device, v)
+          let z = junction[h]
+          junction[h] = Bias { x: u.x, y: z.y, z: z.z }
+        }
+      }
+    } else { guess = s }
     if done {
       // Never return a solution that relies on the temporary channel conductance.
       if seed { seed = false }
@@ -965,7 +1087,7 @@ fn operating(parts: Array[Part], prev: State, dt: F64, hist: History, gmin: F64)
       }
     }
   }
-  Err("nonlinear Newton iteration failed to converge after 150 iterations")
+  Err("Newton iteration failed to converge after 150 iterations near " + failing + ". Check bias and feedback or supply .nodeset")
 }
 
 /// DC operating point. Capacitors are open and inductors shorted.
@@ -983,15 +1105,33 @@ pub fn dc(parts: Array[Part]) -> Result[State, String] {
   // Start with reduced independent sources and a shunt on every node.
   // The final Newton solve always uses the original system.
   let mut prev = zero(parts)?
-  for j in 0..=20 {
+  let mut fraction = 0.0
+  let mut increment = 0.05
+  let mut next = 0.0
+  for _ in 0..<256 {
     let mut stage = parts
     for i in 0..<parts.len() {
       let e = parts[i]
-      if e.kind == "I" || e.kind == "V" {
-        stage[i] = with_source(e, e.value * (j.to_f64() / 20.0))?
-      }
+      if e.kind == "I" || e.kind == "V" { stage[i] = with_source(e, e.value * next)? }
     }
-    prev = operating(stage, prev, 0.0, one(prev), 1e-6)?
+    match operating(stage, prev, 0.0, one(prev), 1e-6) {
+      Ok(s) => {
+        prev = s
+        fraction = next
+        if fraction == 1.0 { break }
+        increment = (increment * 1.5).min(0.2)
+      },
+      Err(msg) => {
+        if next == 0.0 || increment < 1e-6 {
+          return Err("source stepping at " + next.to_string() + ": " + msg)
+        }
+        increment *= 0.5
+      },
+    }
+    next = (fraction + increment).min(1.0)
+  }
+  if fraction < 1.0 {
+    return Err("source stepping did not reach full bias")
   }
   for g in [1e-8, 1e-10, 1e-12, 0.0] { prev = operating(parts, prev, 0.0, one(prev), g)? }
   Ok(prev)
@@ -1202,6 +1342,9 @@ pub fn couple(parts: Array[Part], first: Int, second: Int, coefficient: F64) -> 
   let b = parts.get(second).ok_or("unknown secondary")?
   if a.kind != "L" || b.kind != "L" || a.value <= 0.0 || b.value <= 0.0 {
     return Err("K expects two inductors")
+  }
+  if magnetic(a) || magnetic(b) {
+    return Err("K requires linear inductors")
   }
   let mutual = coefficient * a.value.sqrt() * b.value.sqrt()
   let mut output = parts

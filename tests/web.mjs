@@ -21,4 +21,8 @@ const transport = run('advanced/transport');
 assert.equal(transport.length,34);
 assert.ok(Math.abs(transport[33][4]-1.14620611)<1e-6);
 assert.equal(run('advanced/rolloff').length,26);
+assert.equal(run('advanced/velocity').length,67);
+assert.equal(run('advanced/zener').length,121);
+assert.ok(run('advanced/recovery')[24][5]<-0.015);
+assert.ok(run('advanced/choke').at(-1)[4]>1);
 console.log('Shiki browser engine OK');

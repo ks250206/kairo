@@ -1,0 +1,7 @@
+* 5.1 V shunt regulator
+V1 in 0 9
+R1 in out 390
+D1 0 out z
+.model z D(IS=1e-14 BV=5.1 IBV=1m RS=1)
+.dc V1 0 12 0.1
+.end
