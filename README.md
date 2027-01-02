@@ -1,6 +1,6 @@
 # kairo（回路） v0.8.0（開発版）
 
-Shiki で電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立源、従属源、式で定義する電源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.14.3 の標準ライブラリだけで動作します。
+Shiki で電子回路の節点電圧と枝電流を計算するライブラリです。抵抗、コンデンサ、コイル、ダイオード、MOSFET、BJT、独立源、従属源、式で定義する電源を組み合わせて、直流動作点、正弦波定常応答、過渡応答を求められます。Shiki 0.15.2 の標準ライブラリだけで動作します。
 
 [日本語ガイド・RC 回路デモ](https://ks250206.github.io/kairo/) · [ライブラリとして使う](https://ks250206.github.io/kairo/#start) · [API 一覧](https://ks250206.github.io/kairo/#api) · [MIT ライセンス](LICENSE)
 
@@ -74,11 +74,11 @@ cd kairo-0.7.0-linux-x86_64
 ./kairo circuits/advanced/transport.cir
 ```
 
-Shiki 0.14.3 の [Cli.stdin の制約](https://github.com/ks250206/shiki-lang/issues/1214) に対応するため、ネイティブ版で標準入力を使うときだけ、現在のディレクトリに一時ファイルを作って終了時に削除します。書き込めない場所では回路ファイルを指定してください。`.include` はどちらも入力ディレクトリ以下に限定されます。
+Shiki 0.15.2 の [Cli.stdin の制約](https://github.com/ks250206/shiki-lang/issues/1214) に対応するため、ネイティブ版で標準入力を使うときだけ、現在のディレクトリに一時ファイルを作って終了時に削除します。書き込めない場所では回路ファイルを指定してください。`.include` はどちらも入力ディレクトリ以下に限定されます。
 
 ## ソースから試してみる
 
-[Shiki 0.14.3](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3) の CLI を PATH に置きます。Linux x86_64 では展開後に必要に応じて `chmod +x shiki` を実行してください。
+[Shiki 0.15.2](https://github.com/ks250206/shiki-lang/releases/tag/v0.15.2) の CLI を PATH に置きます。Linux x86_64 では展開後に必要に応じて `chmod +x shiki` を実行してください。
 
 ```sh
 git clone https://github.com/ks250206/kairo
@@ -99,7 +99,7 @@ sh cli/build-native.sh
 
 ## SPICE ネットリストと CLI
 
-Shiki 0.14.3 と POSIX シェルがあれば、リポジトリのルートから実行できます。ファイルの内容を標準入力に渡し、回路の解析と CSV 生成を Shiki で行います。
+Shiki 0.15.2 と POSIX シェルがあれば、リポジトリのルートから実行できます。ファイルの内容を標準入力に渡し、回路の解析と CSV 生成を Shiki で行います。
 
 ```sh
 ./kairo circuits/divider.cir
@@ -217,7 +217,7 @@ RL out 0 1k
 
 ## 自分のプロジェクトで使う
 
-Shiki 0.14.3 と Git を用意し、安定版を追加します。既存のプロジェクトでは最後のコマンドだけ実行してください。
+Shiki 0.15.2 と Git を用意し、安定版を追加します。既存のプロジェクトでは最後のコマンドだけ実行してください。
 
 ```sh
 shiki new circuit_demo
